@@ -150,7 +150,8 @@ export function EventGallery({ eventId, initialNavigation, permission, serverNow
   function back() {
     sequenceRequest.current?.abort()
     sequenceRequest.current = null
-    if (itemScope.controller.signal.aborted) resetItemScope()
+    itemScope.controller.abort()
+    resetItemScope()
     positionToRestore.current = selection?.returnPosition ?? null
     setSelection(null)
     setSequencePage(null)
@@ -171,6 +172,8 @@ export function EventGallery({ eventId, initialNavigation, permission, serverNow
     const next = direction === 'next'
     const withinPage = sequencePage.itemIds[currentIndex + (next ? 1 : -1)]
     if (withinPage !== undefined) {
+      itemScope.controller.abort()
+      resetItemScope()
       setFeedback({ kind: 'idle' })
       setSelection({ ...selection, itemId: withinPage })
       return
