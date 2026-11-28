@@ -61,9 +61,15 @@
 }
 
 .gallery-thumbnail {
-  max-height: 14rem;
+  inline-size: 100%;
+  block-size: clamp(8rem, 42vw, 14rem);
   object-fit: contain;
   align-self: center;
+}
+
+.gallery-thumbnail-placeholder {
+  display: grid;
+  place-items: center;
 }
 
 .gallery-photo-content { width: 100%; }
