@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { openEventOpeningChannel } from './eventOpeningUpdates'
 import { getEventOpeningStatus, type OpeningStatusResult } from './eventService'
 
@@ -8,17 +8,26 @@ const boundaryRetryMilliseconds = 250
 type OpeningView =
   | { kind: 'loading' }
   | Exclude<OpeningStatusResult, { kind: 'ready' }>
-  | { kind: 'open' }
+  | { kind: 'open'; permission: AbortSignal }
   | { kind: 'closed'; opensOn: string; remaining: number }
 
+type OpeningCheck = { eventId: string; verification: number; view: OpeningView }
+type OpeningControls = { retry: () => number; expire: () => void }
+
 export function useEventOpeningStatus(eventId: string) {
-  const [view, setView] = useState<OpeningView>({ kind: 'loading' })
-  const [attempt, setAttempt] = useState(0)
+  const [check, setCheck] = useState<OpeningCheck>({ eventId, verification: 0, view: { kind: 'loading' } })
+  const revision = useRef(0)
+  const controls = useRef<OpeningControls | null>(null)
 
   useEffect(() => {
     let request: AbortController | undefined
     let refreshTimer: number | undefined
     let countdownTimer: number | undefined
+    let permission = new AbortController()
+
+    function show(view: OpeningView) {
+      setCheck({ eventId, verification: revision.current, view })
+    }
 
     function stop() {
       request?.abort()
@@ -28,7 +37,10 @@ export function useEventOpeningStatus(eventId: string) {
 
     function invalidate() {
       stop()
-      setView({ kind: 'loading' })
+      permission.abort()
+      permission = new AbortController()
+      revision.current += 1
+      show({ kind: 'loading' })
     }
 
     async function refresh(clearView: boolean) {
@@ -40,26 +52,32 @@ export function useEventOpeningStatus(eventId: string) {
       const result = await getEventOpeningStatus(eventId, active.signal)
       if (active.signal.aborted) return
       if (result.kind !== 'ready') {
-        setView(result)
+        permission.abort()
+        show(result)
         return
       }
 
       const data = result.data
       if (data.contentState === 'open') {
-        setView({ kind: 'open' })
+        if (permission.signal.aborted) {
+          permission = new AbortController()
+          revision.current += 1
+        }
+        show({ kind: 'open', permission: permission.signal })
         refreshTimer = window.setTimeout(() => void refresh(false), pollMilliseconds)
         return
       }
 
+      permission.abort()
       const { opensOn, opensAt, serverTime } = data
       const receivedAt = performance.now()
       const duration = opensAt - serverTime
       function updateCountdown() {
         const remaining = Math.max(0, duration - (performance.now() - receivedAt))
         if (remaining === 0) {
-          setView({ kind: 'loading' })
+          show({ kind: 'loading' })
         } else {
-          setView({ kind: 'closed', opensOn, remaining })
+          show({ kind: 'closed', opensOn, remaining })
         }
       }
 
@@ -71,11 +89,20 @@ export function useEventOpeningStatus(eventId: string) {
 
     function resume() {
       void refresh(true)
+      return revision.current
     }
 
+    function expire() {
+      stop()
+      permission.abort()
+      revision.current += 1
+      show({ kind: 'expired' })
+    }
+
+    controls.current = { retry: resume, expire }
     const channel = openEventOpeningChannel()
     if (channel) channel.onmessage = message => {
-      if (message.data === eventId) void refresh(true)
+      if (message.data === eventId) resume()
     }
     function restore(event: PageTransitionEvent) {
       if (event.persisted) resume()
@@ -85,17 +112,22 @@ export function useEventOpeningStatus(eventId: string) {
     window.addEventListener('pageshow', restore)
     window.addEventListener('pagehide', invalidate)
     document.addEventListener('visibilitychange', resume)
-    void refresh(true)
+    resume()
 
     return () => {
       stop()
+      permission.abort()
+      controls.current = null
       window.removeEventListener('focus', resume)
       window.removeEventListener('pageshow', restore)
       window.removeEventListener('pagehide', invalidate)
       document.removeEventListener('visibilitychange', resume)
       channel?.close()
     }
-  }, [eventId, attempt])
+  }, [eventId])
 
-  return { view, retry: () => setAttempt(current => current + 1) }
+  const retry = useCallback(() => controls.current?.retry(), [])
+  const expire = useCallback(() => controls.current?.expire(), [])
+  const view: OpeningView = check.eventId === eventId ? check.view : { kind: 'loading' }
+  return { view, verification: check.verification, retry, expire }
 }
