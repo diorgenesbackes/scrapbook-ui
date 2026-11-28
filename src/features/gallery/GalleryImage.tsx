@@ -1,15 +1,15 @@
 import { useEffectEvent, useLayoutEffect, useRef } from 'react'
-import type { GalleryImageSource } from './galleryService'
+import type { GalleryMediaSource } from './galleryService'
 
 export type GalleryImageIssue = 'expired' | 'failed'
 
 export function GalleryImage({ source, permission, serverNow, alt, thumbnail = false, onUnavailable }: {
-  source: GalleryImageSource
+  source: GalleryMediaSource
   permission: AbortSignal
   serverNow: () => number
   alt: string
   thumbnail?: boolean
-  onUnavailable: (source: GalleryImageSource, issue: GalleryImageIssue) => void
+  onUnavailable: (source: GalleryMediaSource, issue: GalleryImageIssue) => void
 }) {
   const image = useRef<HTMLImageElement>(null)
   const reportExpiry = useEffectEvent(() => onUnavailable(source, 'expired'))

@@ -74,3 +74,39 @@
 
 .gallery-photo-content { width: 100%; }
 .gallery-photo-content button { margin-block-start: 0.5rem; }
+
+.gallery-playback { width: 100%; }
+
+.gallery-video {
+  display: block;
+  inline-size: 100%;
+  max-block-size: min(24rem, 65vh);
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  background: #252823;
+  border-radius: 0.5rem;
+  pointer-events: none;
+}
+
+.gallery-playback-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  margin-block: 0.75rem;
+}
+
+.gallery-playback-controls label, .gallery-playback-timeline label {
+  display: grid;
+  flex: 1 1 8rem;
+  min-inline-size: 0;
+}
+
+.gallery-playback input[type='range'] {
+  inline-size: 100%;
+  min-block-size: 44px;
+  margin: 0;
+  accent-color: #354830;
+}
+
+.gallery-playback-timeline p { font-variant-numeric: tabular-nums; }
