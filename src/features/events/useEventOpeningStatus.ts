@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { openEventOpeningChannel } from './eventOpeningUpdates'
 import { getEventOpeningStatus, type OpeningStatusResult } from './eventService'
 
@@ -108,10 +109,19 @@ export function useEventOpeningStatus(eventId: string) {
       if (event.persisted) resume()
     }
 
+    function hide() {
+      flushSync(invalidate)
+    }
+
+    function changeVisibility() {
+      if (document.hidden) hide()
+      else resume()
+    }
+
     window.addEventListener('focus', resume)
     window.addEventListener('pageshow', restore)
-    window.addEventListener('pagehide', invalidate)
-    document.addEventListener('visibilitychange', resume)
+    window.addEventListener('pagehide', hide)
+    document.addEventListener('visibilitychange', changeVisibility)
     resume()
 
     return () => {
@@ -120,8 +130,8 @@ export function useEventOpeningStatus(eventId: string) {
       controls.current = null
       window.removeEventListener('focus', resume)
       window.removeEventListener('pageshow', restore)
-      window.removeEventListener('pagehide', invalidate)
-      document.removeEventListener('visibilitychange', resume)
+      window.removeEventListener('pagehide', hide)
+      document.removeEventListener('visibilitychange', changeVisibility)
       channel?.close()
     }
   }, [eventId])
