@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
+import { preserveGalleryNavigation } from '../gallery/galleryNavigation'
 import { openEventOpeningChannel } from './eventOpeningUpdates'
 import { getEventOpeningStatus, type OpeningStatusResult } from './eventService'
 
@@ -14,17 +15,21 @@ type OpeningView =
 
 type OpeningCheck = { eventId: string; verification: number; view: OpeningView }
 type OpeningControls = { retry: () => number; expire: () => void }
+type CheckKind = 'routine' | 'revalidation'
+type CheckRequest = { controller: AbortController; kind: CheckKind }
+type NavigationScope = 'preserve' | 'discard'
 
 export function useEventOpeningStatus(eventId: string, onAccessLost: () => void) {
   const [check, setCheck] = useState<OpeningCheck>({ eventId, verification: 0, view: { kind: 'loading' } })
   const revision = useRef(0)
   const controls = useRef<OpeningControls | null>(null)
 
-  useEffect(() => {
-    let request: AbortController | undefined
+  useLayoutEffect(() => {
+    let request: CheckRequest | undefined
     let refreshTimer: number | undefined
     let countdownTimer: number | undefined
-    let permission = new AbortController()
+    let permission: AbortController | undefined
+    let pageSuspended = false
     let serverAnchorTime = 0
     let serverAnchorReceivedAt = 0
 
@@ -36,36 +41,44 @@ export function useEventOpeningStatus(eventId: string, onAccessLost: () => void)
       setCheck({ eventId, verification: revision.current, view })
     }
 
-    function stop() {
-      request?.abort()
+    function stopChecks() {
+      request?.controller.abort()
+      request = undefined
       window.clearTimeout(refreshTimer)
       window.clearInterval(countdownTimer)
+      refreshTimer = undefined
+      countdownTimer = undefined
     }
 
-    function invalidate() {
-      stop()
-      permission.abort()
-      permission = new AbortController()
+    function clearPermission(navigation: NavigationScope) {
+      permission?.abort(navigation === 'preserve' ? preserveGalleryNavigation : undefined)
+      permission = undefined
+      if (navigation === 'discard') onAccessLost()
       revision.current += 1
-      show({ kind: 'loading' })
     }
 
-    function discardPermission() {
-      permission.abort()
-      onAccessLost()
+    function quarantine(navigation: NavigationScope, view: OpeningView = { kind: 'loading' }) {
+      flushSync(() => {
+        stopChecks()
+        clearPermission(navigation)
+        show(view)
+      })
     }
 
-    async function refresh(clearView: boolean) {
-      if (clearView || document.hidden) invalidate()
-      else stop()
-      if (document.hidden) return
-      const active = new AbortController()
+    async function refresh(kind: CheckKind) {
+      if (pageSuspended || document.hidden || request) return
+      stopChecks()
+      const active = { controller: new AbortController(), kind }
       request = active
-      const result = await getEventOpeningStatus(eventId, active.signal)
-      if (active.signal.aborted) return
+      const result = await getEventOpeningStatus(eventId, active.controller.signal)
+      if (request !== active) return
+      request = undefined
+      if (document.hidden) {
+        quarantine('preserve')
+        return
+      }
       if (result.kind !== 'ready') {
-        discardPermission()
-        show(result)
+        quarantine('discard', result)
         return
       }
 
@@ -73,80 +86,93 @@ export function useEventOpeningStatus(eventId: string, onAccessLost: () => void)
       if (data.contentState === 'open') {
         serverAnchorTime = data.serverTime
         serverAnchorReceivedAt = performance.now()
-        if (permission.signal.aborted) {
-          permission = new AbortController()
-          revision.current += 1
-        }
+        permission ??= new AbortController()
         show({ kind: 'open', permission: permission.signal, serverNow })
-        refreshTimer = window.setTimeout(() => void refresh(false), pollMilliseconds)
+        refreshTimer = window.setTimeout(() => void refresh('routine'), pollMilliseconds)
         return
       }
 
-      discardPermission()
       const { opensOn, opensAt, serverTime } = data
       const receivedAt = performance.now()
       const duration = opensAt - serverTime
       function updateCountdown() {
         const remaining = Math.max(0, duration - (performance.now() - receivedAt))
-        if (remaining === 0) {
-          show({ kind: 'loading' })
-        } else {
-          show({ kind: 'closed', opensOn, remaining })
-        }
+        show(remaining === 0 ? { kind: 'loading' } : { kind: 'closed', opensOn, remaining })
       }
 
-      updateCountdown()
+      flushSync(() => {
+        clearPermission('discard')
+        updateCountdown()
+      })
       countdownTimer = window.setInterval(updateCountdown, 1_000)
       const delay = Math.min(pollMilliseconds, Math.max(boundaryRetryMilliseconds, duration))
-      refreshTimer = window.setTimeout(() => void refresh(duration <= pollMilliseconds), delay)
+      refreshTimer = window.setTimeout(() => {
+        if (duration <= pollMilliseconds) quarantine('discard')
+        void refresh('routine')
+      }, delay)
     }
 
     function resume() {
-      void refresh(true)
+      if (pageSuspended || document.hidden || request?.kind === 'revalidation') return
+      quarantine('preserve')
+      void refresh('revalidation')
+    }
+
+    function retry() {
+      quarantine('discard')
+      void refresh('revalidation')
       return revision.current
     }
 
     function expire() {
-      stop()
-      discardPermission()
-      revision.current += 1
-      show({ kind: 'expired' })
+      quarantine('discard', { kind: 'expired' })
     }
 
-    controls.current = { retry: resume, expire }
-    const channel = openEventOpeningChannel()
-    if (channel) channel.onmessage = message => {
-      if (message.data === eventId) resume()
+    function leave() {
+      pageSuspended = true
+      quarantine('discard')
     }
+
     function restore(event: PageTransitionEvent) {
-      if (event.persisted) resume()
-    }
-
-    function hide() {
-      flushSync(invalidate)
+      if (!event.persisted) return
+      if (!pageSuspended) quarantine('discard')
+      pageSuspended = false
+      void refresh('revalidation')
     }
 
     function changeVisibility() {
-      if (document.hidden) hide()
+      if (pageSuspended) return
+      if (document.hidden) quarantine('preserve')
       else resume()
+    }
+
+    controls.current = { retry, expire }
+    const channel = openEventOpeningChannel()
+    if (channel) channel.onmessage = message => {
+      if (message.data !== eventId || pageSuspended) return
+      quarantine('preserve')
+      void refresh('revalidation')
     }
 
     window.addEventListener('focus', resume)
     window.addEventListener('pageshow', restore)
-    window.addEventListener('pagehide', hide)
+    window.addEventListener('pagehide', leave)
     document.addEventListener('visibilitychange', changeVisibility)
     onAccessLost()
-    resume()
+    void refresh('routine')
 
     return () => {
-      stop()
-      permission.abort()
+      stopChecks()
+      permission?.abort()
       controls.current = null
       window.removeEventListener('focus', resume)
       window.removeEventListener('pageshow', restore)
-      window.removeEventListener('pagehide', hide)
+      window.removeEventListener('pagehide', leave)
       document.removeEventListener('visibilitychange', changeVisibility)
-      channel?.close()
+      if (channel) {
+        channel.onmessage = null
+        channel.close()
+      }
     }
   }, [eventId, onAccessLost])
 
