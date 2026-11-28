@@ -50,8 +50,11 @@ export function EventGallery({ eventId, initialNavigation, permission, onSuspend
   }, [eventId, onAccessIssue, permission])
 
   useEffect(() => {
-    void loadPage(initial.filter, initial.cursors)
-    return () => request.current?.abort()
+    if (!request.current) void loadPage(initial.filter, initial.cursors)
+    return () => {
+      request.current?.abort()
+      request.current = null
+    }
   }, [initial, loadPage])
 
   useLayoutEffect(() => {

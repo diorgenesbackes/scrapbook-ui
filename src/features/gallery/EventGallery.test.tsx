@@ -1,7 +1,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { useLayoutEffect } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { getJson } from '../../lib/httpClient'
 import { AppRoutes } from '../../routes/AppRoutes'
+import { EventGallery } from './EventGallery'
 
 vi.mock('../../lib/httpClient', () => ({ getJson: vi.fn() }))
 
@@ -59,6 +61,45 @@ function calls() {
   return api.mock.calls.map(([path]) => path)
 }
 
+it('mantém a troca de filtro feita antes de iniciar a consulta padrão', async () => {
+  const filteredPath = gallery + '?filter=testimonial'
+  const permission = new AbortController().signal
+  const onSuspend = vi.fn()
+  const onAccessIssue = vi.fn()
+  api.mockImplementation(async path => {
+    if (path === filteredPath) return page([first])
+    if (path === gallery + '?filter=all') return page([])
+    return { kind: 'network' }
+  })
+
+  function SelectFilterOnMount() {
+    useLayoutEffect(() => {
+      screen.getByRole('button', { name: 'Depoimentos' }).click()
+    }, [])
+    return <EventGallery eventId="42" initialNavigation={null} permission={permission}
+      onSuspend={onSuspend} onAccessIssue={onAccessIssue} />
+  }
+
+  render(<SelectFilterOnMount />)
+
+  expect(calls()).toEqual([filteredPath])
+  expect(await screen.findByRole('button', item(first.senderName))).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Depoimentos', pressed: true })).toBeTruthy()
+})
+
+it('aborta e reinicia a consulta inicial durante a montagem em Strict Mode', async () => {
+  api.mockResolvedValueOnce(open).mockResolvedValueOnce(open)
+    .mockReturnValueOnce(request().pending).mockResolvedValueOnce(page([first]))
+  const { unmount } = render(<AppRoutes pathname="/meus-eventos/42/lembrancas" diagnosticsEnabled={false} />,
+    { reactStrictMode: true })
+
+  expect(await screen.findByRole('button', item(first.senderName))).toBeTruthy()
+  const pageRequests = api.mock.calls.filter(([path]) => path === gallery + '?filter=all')
+  expect(pageRequests.map(([, signal]) => signal.aborted)).toEqual([true, false])
+  unmount()
+  expect(pageRequests.map(([, signal]) => signal.aborted)).toEqual([true, true])
+})
+
 it('aborta a página anterior ao trocar de filtro e ignora seu conteúdo tardio', async () => {
   const all = request()
   api.mockResolvedValueOnce(open)
@@ -90,7 +131,8 @@ it('abre o texto da página filtrada e restaura página, seleção de filtro e f
     .mockResolvedValueOnce({ kind: 'ok', payload: { ...second, text, durationSeconds: null } })
   renderGallery()
 
-  fireEvent.click(await screen.findByRole('button', { name: 'Depoimentos' }))
+  await screen.findByText('Nenhuma lembrança neste filtro.')
+  fireEvent.click(screen.getByRole('button', { name: 'Depoimentos', pressed: false }))
   await screen.findByRole('button', item(first.senderName))
   fireEvent.click(screen.getByRole('button', { name: 'Próxima página' }))
   vi.stubGlobal('scrollY', 260)
@@ -137,12 +179,14 @@ it('reconsulta a página e o detalhe após verificar a abertura e recupera o pon
     })
   renderGallery()
 
-  fireEvent.click(await screen.findByRole('button', { name: 'Depoimentos' }))
+  await screen.findByText('Nenhuma lembrança neste filtro.')
+  fireEvent.click(screen.getByRole('button', { name: 'Depoimentos', pressed: false }))
   await screen.findByRole('button', item(first.senderName))
   fireEvent.click(screen.getByRole('button', { name: 'Próxima página' }))
   vi.stubGlobal('scrollY', 260)
   fireEvent.click(await screen.findByRole('button', item(second.senderName)))
   await screen.findByText('Texto anterior')
+  expect(calls()).toEqual([opening, gallery + '?filter=all', filteredPath, cursorPath, detailPath])
   const detailSignal = api.mock.calls.find(([path]) => path === detailPath)?.[1]
   const initialRequests = calls().length
 
@@ -188,7 +232,8 @@ it('descarta o detalhe em trânsito ao fechar e reinicia a galeria ao reabrir', 
     .mockResolvedValueOnce(page([photo]))
   renderGallery()
 
-  fireEvent.click(await screen.findByRole('button', { name: 'Depoimentos' }))
+  await screen.findByText('Nenhuma lembrança neste filtro.')
+  fireEvent.click(screen.getByRole('button', { name: 'Depoimentos', pressed: false }))
   await screen.findByRole('button', item(first.senderName))
   fireEvent.click(screen.getByRole('button', { name: 'Próxima página' }))
   fireEvent.click(await screen.findByRole('button', item(second.senderName)))
@@ -294,7 +339,8 @@ it('reconfirma a abertura antes de reiniciar o filtro após um cursor recusado',
     .mockResolvedValueOnce(page([second]))
   renderGallery()
 
-  fireEvent.click(await screen.findByRole('button', { name: 'Depoimentos' }))
+  await screen.findByText('Nenhuma lembrança neste filtro.')
+  fireEvent.click(screen.getByRole('button', { name: 'Depoimentos', pressed: false }))
   await screen.findByRole('button', item(first.senderName))
   fireEvent.click(screen.getByRole('button', { name: 'Próxima página' }))
   await waitFor(() => expect(calls()).toEqual([
