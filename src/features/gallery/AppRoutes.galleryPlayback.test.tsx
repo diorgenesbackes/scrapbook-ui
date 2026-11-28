@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { getJson, postJson } from '../../lib/httpClient'
 import { AppRoutes } from '../../routes/AppRoutes'
+import { announceOpeningChange } from '../events/eventOpeningUpdates'
 
 vi.mock('../../lib/httpClient', () => ({ getJson: vi.fn(), postJson: vi.fn() }))
 vi.mock('../../config/environment', () => ({ environment: { galleryMediaOrigin: 'https://media.example.test' } }))
@@ -34,6 +35,11 @@ function ok(payload: unknown): JsonResult {
 
 function opened() {
   return ok({ contentState: 'open', serverTime: new Date().toISOString() })
+}
+
+function closed() {
+  return ok({ contentState: 'closed', serverTime: '2033-02-28T02:59:00Z',
+    opensOn: '2033-02-28', opensAt: '2033-02-28T03:00:00Z' })
 }
 
 function page(items: Array<typeof audio>, nextCursor: string | null = null) {
@@ -387,10 +393,7 @@ it('retira a fonte e pausa ao detectar que o evento fechou', async () => {
   expect(media.paused).toBe(true)
   expect(media.hasAttribute('src')).toBe(false)
   expect(screen.queryByText(audio.caption)).toBeNull()
-  await act(async () => recheck.resolve(ok({
-    contentState: 'closed', serverTime: '2033-02-28T02:59:00Z',
-    opensOn: '2033-02-28', opensAt: '2033-02-28T03:00:00Z',
-  })))
+  await act(async () => recheck.resolve(closed()))
   expect(await screen.findByRole('timer', { name: 'Tempo até a abertura' })).toBeTruthy()
   expect(screen.queryByRole('region', { name: viewerName })).toBeNull()
 })
@@ -455,4 +458,152 @@ it.each(['item', 'evento', 'vínculo'] as const)('ignora uma autorização atras
   expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled()
   expect(screen.queryByText(audio.caption)).toBeNull()
   expect(post).toHaveBeenCalledTimes(1)
+})
+
+it('interrompe o player ao receber a mudança de política de outra aba do mesmo evento', async () => {
+  const recheck = delayedResponse()
+  const initialPagePath = galleryPath + '?filter=all'
+  const eventChecks = vi.fn().mockResolvedValueOnce(opened()).mockReturnValueOnce(recheck.pending)
+  get.mockImplementation(async path => {
+    if (path === openingPath) return eventChecks()
+    if (path === initialPagePath) return page([audio])
+    if (path === audioPath) return detail(audio)
+    if (path === '/api/v1/events/43/opening-status') return opened()
+    if (path === '/api/v1/events/43/gallery?filter=all') return page([otherEventVideo])
+    return { kind: 'network' }
+  })
+  post.mockResolvedValueOnce(grant(audioUrl))
+  const active = render(gallery())
+  const otherEvent = render(gallery('43'))
+  await within(otherEvent.container).findByText(otherEventVideo.caption)
+  await openItem()
+  clickButton('Reproduzir')
+  await screen.findByRole('button', { name: 'Pausar' })
+  const oldMedia = player('audio')!
+
+  announceOpeningChange('42')
+  await within(active.container).findByText('Verificando a abertura…')
+
+  expect(oldMedia.paused).toBe(true)
+  expect(oldMedia.hasAttribute('src')).toBe(false)
+  expect(within(active.container).queryByText(audio.caption)).toBeNull()
+  expect(within(otherEvent.container).getByText(otherEventVideo.caption)).toBeTruthy()
+  expect(get.mock.calls.map(([path]) => path).filter(path => path === '/api/v1/events/43/opening-status')).toHaveLength(1)
+  expect(get.mock.calls.filter(([path]) => path === initialPagePath)).toHaveLength(1)
+
+  await act(async () => recheck.resolve(closed()))
+  expect(await within(active.container).findByRole('timer', { name: 'Tempo até a abertura' })).toBeTruthy()
+  expect(within(active.container).queryByRole('region', { name: viewerName })).toBeNull()
+  expect(post).toHaveBeenCalledTimes(1)
+})
+
+it('descarta a abertura anterior e a concessão tardia quando a política muda durante a verificação no foco', async () => {
+  const staleCheck = delayedResponse()
+  const currentCheck = delayedResponse()
+  const lateGrant = delayedResponse()
+  mockGallery([audio])
+  get.mockResolvedValueOnce(opened()).mockResolvedValueOnce(page([audio])).mockResolvedValueOnce(detail(audio))
+    .mockReturnValueOnce(staleCheck.pending).mockReturnValueOnce(currentCheck.pending)
+  post.mockReturnValueOnce(lateGrant.pending)
+  const view = render(gallery())
+  await openItem()
+  clickButton('Reproduzir')
+
+  act(() => window.dispatchEvent(new Event('focus')))
+  const staleSignal = get.mock.calls.at(-1)![1]
+  expect(staleSignal.aborted).toBe(false)
+  expect(post.mock.calls[0]?.[3].aborted).toBe(true)
+
+  announceOpeningChange('42')
+  await waitFor(() => expect(staleSignal.aborted).toBe(true))
+  expect(get.mock.calls.map(([path]) => path)).toEqual([openingPath, galleryPath + '?filter=all', audioPath, openingPath, openingPath])
+  await act(async () => {
+    staleCheck.resolve(opened())
+    lateGrant.resolve(grant(audioUrl))
+  })
+
+  expect(screen.getByText('Verificando a abertura…')).toBeTruthy()
+  expect(screen.queryByText(audio.caption)).toBeNull()
+  expect(view.container.querySelector('audio[src], video[src], source[src]')).toBeNull()
+  expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled()
+  expect(get.mock.calls).toHaveLength(5)
+  await act(async () => currentCheck.resolve(closed()))
+  expect(await screen.findByRole('timer', { name: 'Tempo até a abertura' })).toBeTruthy()
+  expect(post).toHaveBeenCalledTimes(1)
+})
+
+it('valida uma única vez ao restaurar do cache e volta à galeria sem restaurar a reprodução', async () => {
+  const recheck = delayedResponse()
+  mockGallery([audio])
+  get.mockResolvedValueOnce(opened()).mockResolvedValueOnce(page([audio])).mockResolvedValueOnce(detail(audio))
+    .mockReturnValueOnce(recheck.pending)
+  post.mockResolvedValueOnce(grant(audioUrl))
+  const view = render(gallery())
+  await openItem()
+  clickButton('Reproduzir')
+  await screen.findByRole('button', { name: 'Pausar' })
+  const oldMedia = player('audio')!
+
+  act(() => {
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))
+    expect(oldMedia.paused).toBe(true)
+    expect(oldMedia.hasAttribute('src')).toBe(false)
+    expect(screen.queryByText(audio.caption)).toBeNull()
+  })
+  act(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })))
+  act(() => document.dispatchEvent(new Event('visibilitychange')))
+  act(() => window.dispatchEvent(new Event('focus')))
+
+  expect(get.mock.calls.map(([path]) => path)).toEqual([openingPath, galleryPath + '?filter=all', audioPath, openingPath])
+  expect(screen.getByText('Verificando a abertura…')).toBeTruthy()
+  expect(screen.queryByRole('region', { name: viewerName })).toBeNull()
+
+  await act(async () => recheck.resolve(opened()))
+
+  expect(await screen.findByRole('button', { name: 'Abrir áudio de Ana' })).toBeTruthy()
+  expect(screen.queryByRole('region', { name: viewerName })).toBeNull()
+  expect(view.container.querySelector('audio[src], video[src], source[src]')).toBeNull()
+  expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1)
+  expect(post).toHaveBeenCalledTimes(1)
+  expect(get.mock.calls.map(([path]) => path)).toEqual([
+    openingPath, galleryPath + '?filter=all', audioPath, openingPath, galleryPath + '?filter=all',
+  ])
+})
+
+it('limpa a seleção quando a concessão retorna 401 e confirma o acesso da nova sessão antes de exibir conteúdo', async () => {
+  const recheck = delayedResponse()
+  const lateGrant = delayedResponse()
+  const newSessionItem = { ...audio, senderName: 'Carla', caption: 'Lembrança da sessão atual' }
+  get.mockResolvedValueOnce(opened()).mockResolvedValueOnce(page([audio])).mockResolvedValueOnce(detail(audio))
+    .mockReturnValueOnce(recheck.pending).mockResolvedValueOnce(page([newSessionItem]))
+  post.mockReturnValueOnce(lateGrant.pending)
+  const view = render(gallery())
+  await openItem()
+  clickButton('Reproduzir')
+
+  await act(async () => lateGrant.resolve({ kind: 'http', status: 401,
+    payload: { code: 'IDENTITY_AUTHENTICATION_REQUIRED' }, retryAfter: null }))
+
+  expect((await screen.findByRole('alert')).textContent).toContain('Sua sessão terminou')
+  expect(screen.getByRole('link', { name: 'Voltar a Meus eventos' })).toBeTruthy()
+  expect(screen.queryByText(audio.caption)).toBeNull()
+  expect(screen.queryByRole('region', { name: viewerName })).toBeNull()
+  expect(post.mock.calls[0]?.[3].aborted).toBe(true)
+  expect(get.mock.calls).toHaveLength(3)
+
+  act(() => window.dispatchEvent(new Event('focus')))
+  expect(screen.getByText('Verificando a abertura…')).toBeTruthy()
+  expect(screen.queryByText(newSessionItem.caption)).toBeNull()
+  expect(get.mock.calls.map(([path]) => path)).toEqual([openingPath, galleryPath + '?filter=all', audioPath, openingPath])
+
+  await act(async () => recheck.resolve(opened()))
+
+  expect(await screen.findByRole('button', { name: 'Abrir áudio de Carla' })).toBeTruthy()
+  expect(screen.queryByRole('region', { name: viewerName })).toBeNull()
+  expect(view.container.querySelector('audio[src], video[src], source[src]')).toBeNull()
+  expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled()
+  expect(post).toHaveBeenCalledTimes(1)
+  expect(get.mock.calls.map(([path]) => path)).toEqual([
+    openingPath, galleryPath + '?filter=all', audioPath, openingPath, galleryPath + '?filter=all',
+  ])
 })
