@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { GalleryImage, type GalleryImageIssue } from './GalleryImage'
+import { GalleryPlayback } from './GalleryPlayback'
 import { GalleryItemMetadata } from './GalleryItemMetadata'
 import { restoreGalleryPosition, type GalleryPosition } from './galleryNavigation'
-import { getGalleryItem, grantGalleryImage, type GalleryAccessIssue, type GalleryDetail, type GalleryImageSource } from './galleryService'
+import { getGalleryItem, grantGalleryImage, type GalleryAccessIssue, type GalleryDetail, type GalleryMediaSource } from './galleryService'
 
 type PhotoView =
   | { kind: 'idle' | 'loading' | 'expired' | 'not-ready' }
-  | { kind: 'ready'; source: GalleryImageSource }
+  | { kind: 'ready'; source: GalleryMediaSource }
   | { kind: 'failed'; correlationId: string | null }
 
 type DetailView =
@@ -14,7 +15,7 @@ type DetailView =
   | { kind: 'ready'; data: GalleryDetail; photo: PhotoView }
   | { kind: 'failed'; correlationId: string | null }
 
-export function GalleryViewer({ eventId, itemId, permission, serverNow, surface, positionToRestore, onBack, onAccessIssue }: {
+export function GalleryViewer({ eventId, itemId, permission, serverNow, surface, positionToRestore, onBack, onAccessIssue, children }: {
   eventId: string
   itemId: string
   permission: AbortSignal
@@ -23,6 +24,7 @@ export function GalleryViewer({ eventId, itemId, permission, serverNow, surface,
   positionToRestore: RefObject<GalleryPosition | null>
   onBack: () => void
   onAccessIssue: (issue: GalleryAccessIssue) => void
+  children: ReactNode
 }) {
   const [view, setView] = useState<DetailView>({ kind: 'loading' })
   const heading = useRef<HTMLHeadingElement>(null)
@@ -88,12 +90,16 @@ export function GalleryViewer({ eventId, itemId, permission, serverNow, surface,
     void loadItem()
   }
 
-  function removeImage(source: GalleryImageSource, issue: GalleryImageIssue) {
+  function removeImage(source: GalleryMediaSource, issue: GalleryImageIssue) {
     setView(current => {
       if (current.kind !== 'ready' || current.photo.kind !== 'ready' || current.photo.source !== source) return current
       const photo: PhotoView = issue === 'expired' ? { kind: 'expired' } : { kind: 'failed', correlationId: null }
       return { ...current, photo }
     })
+  }
+
+  function updateDetail(data: GalleryDetail) {
+    setView(current => current.kind === 'ready' ? { ...current, data } : current)
   }
 
   function back() {
@@ -119,6 +125,10 @@ export function GalleryViewer({ eventId, itemId, permission, serverNow, surface,
             <h3>{view.data.senderName}</h3>
             <GalleryItemMetadata item={view.data} />
             {view.data.text !== null && <p className="gallery-viewer-text">{view.data.text}</p>}
+            {(view.data.mediaType === 'audio' || view.data.mediaType === 'video') && (
+              <GalleryPlayback eventId={eventId} detail={view.data} mediaType={view.data.mediaType}
+                permission={permission} serverNow={serverNow} onAccessIssue={onAccessIssue} onDetailChange={updateDetail} />
+            )}
             {view.data.mediaType === 'photo' && (
               <div className="gallery-photo-content" aria-busy={view.photo.kind === 'loading'}>
                 {view.photo.kind === 'loading' && <p role="status">Carregando foto…</p>}
@@ -142,6 +152,7 @@ export function GalleryViewer({ eventId, itemId, permission, serverNow, surface,
           </article>
         )}
       </div>
+      {children}
     </section>
   )
 }
