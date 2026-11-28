@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react'
 import { EventGallery } from '../gallery/EventGallery'
+import { firstGalleryPage, type GalleryNavigation } from '../gallery/galleryNavigation'
 import type { GalleryAccessIssue, GalleryFilter } from '../gallery/galleryService'
 import { showCivil } from '../../utils/showCivil'
 import { useEventOpeningStatus } from './useEventOpeningStatus'
@@ -7,8 +8,7 @@ import './events.css'
 
 type GalleryRecovery = {
   verification: number
-  issue: Exclude<GalleryAccessIssue, 'expired'>
-  filter: GalleryFilter
+  issue: 'locked' | 'not-found'
 }
 
 function plural(count: number, unit: string) {
@@ -25,7 +25,9 @@ function countdown(milliseconds: number) {
 }
 
 export function EventMemoriesPage({ eventId }: { eventId: string }) {
-  const { view, verification, retry, expire } = useEventOpeningStatus(eventId)
+  const [navigation, setNavigation] = useState<GalleryNavigation | null>(null)
+  const clearNavigation = useCallback(() => setNavigation(null), [])
+  const { view, verification, retry, expire } = useEventOpeningStatus(eventId, clearNavigation)
   const [recovery, setRecovery] = useState<GalleryRecovery | null>(null)
   const currentRecovery = recovery?.verification === verification ? recovery : null
 
@@ -35,8 +37,13 @@ export function EventMemoriesPage({ eventId }: { eventId: string }) {
       return
     }
     const newVerification = retry()
-    if (newVerification !== undefined) setRecovery({ verification: newVerification, issue, filter })
-  }, [expire, retry])
+    if (issue === 'invalid-cursor') {
+      setNavigation(firstGalleryPage(filter))
+    } else {
+      clearNavigation()
+      if (newVerification !== undefined) setRecovery({ verification: newVerification, issue })
+    }
+  }, [clearNavigation, expire, retry])
 
   return (
     <main id="conteudo" className="main event-page" tabIndex={-1}>
@@ -45,14 +52,14 @@ export function EventMemoriesPage({ eventId }: { eventId: string }) {
         : <a href={'/meus-eventos/' + eventId}>Voltar ao evento</a>}
       <h1>Lembranças</h1>
       {view.kind === 'open' ? (
-        currentRecovery && currentRecovery.issue !== 'invalid-cursor' ? (
+        currentRecovery ? (
           <section aria-label="Acesso às lembranças">
             <p role="alert">{currentRecovery.issue === 'not-found' ? 'Lembrança indisponível.' : 'Não foi possível consultar as lembranças.'}</p>
             <button type="button" onClick={retry}>Tentar novamente</button>
           </section>
         ) : (
-          <EventGallery key={verification} eventId={eventId} initialFilter={currentRecovery?.filter ?? 'all'}
-            permission={view.permission} onAccessIssue={handleAccessIssue} />
+          <EventGallery key={verification} eventId={eventId} initialNavigation={navigation}
+            permission={view.permission} onSuspend={setNavigation} onAccessIssue={handleAccessIssue} />
         )
       ) : (
         <section aria-label="Abertura das lembranças" aria-busy={view.kind === 'loading'}>

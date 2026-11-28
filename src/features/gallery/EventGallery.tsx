@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { GalleryItemMetadata, galleryMediaName } from './GalleryItemMetadata'
 import { GalleryViewer } from './GalleryViewer'
+import { firstGalleryPage, restoreGalleryPosition, type GalleryNavigation, type GallerySelection } from './galleryNavigation'
 import { getGalleryPage, type GalleryAccessIssue, type GalleryFilter, type GalleryPage } from './galleryService'
 import './gallery.css'
 
@@ -19,18 +20,20 @@ type PageView = {
   | { kind: 'failed'; correlationId: string | null }
 )
 
-type ReturnPosition = { itemId: string; scrollTop: number }
-
-export function EventGallery({ eventId, initialFilter, permission, onAccessIssue }: {
+export function EventGallery({ eventId, initialNavigation, permission, onSuspend, onAccessIssue }: {
   eventId: string
-  initialFilter: GalleryFilter
+  initialNavigation: GalleryNavigation | null
   permission: AbortSignal
+  onSuspend: (navigation: GalleryNavigation) => void
   onAccessIssue: (issue: GalleryAccessIssue, filter: GalleryFilter) => void
 }) {
-  const [page, setPage] = useState<PageView>({ kind: 'loading', filter: initialFilter, cursors: [null] })
-  const [itemId, setItemId] = useState<string | null>(null)
+  const [initial] = useState(() => initialNavigation ?? firstGalleryPage())
+  const [page, setPage] = useState<PageView>({ kind: 'loading', filter: initial.filter, cursors: initial.cursors })
+  const [itemId, setItemId] = useState(initial.selection?.itemId ?? null)
   const request = useRef<AbortController | null>(null)
-  const returnPosition = useRef<ReturnPosition | null>(null)
+  const selection = useRef<GallerySelection | null>(initial.selection)
+  const positionToRestore = useRef(initial.position)
+  const surface = useRef<HTMLElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
 
   const loadPage = useCallback(async (filter: GalleryFilter, cursors: (string | null)[]) => {
@@ -47,25 +50,50 @@ export function EventGallery({ eventId, initialFilter, permission, onAccessIssue
   }, [eventId, onAccessIssue, permission])
 
   useEffect(() => {
-    void loadPage(initialFilter, [null])
+    void loadPage(initial.filter, initial.cursors)
     return () => request.current?.abort()
-  }, [initialFilter, loadPage])
+  }, [initial, loadPage])
 
   useLayoutEffect(() => {
-    if (itemId !== null || !returnPosition.current) return
-    const { itemId: previousItem, scrollTop } = returnPosition.current
-    returnPosition.current = null
-    document.getElementById('gallery-item-' + previousItem)?.focus({ preventScroll: true })
-    if (window.scrollY !== scrollTop) window.scrollTo(0, scrollTop)
-  }, [itemId])
+    function suspend() {
+      const active = document.activeElement
+      const focusId = active && surface.current?.contains(active) ? active.id || null : null
+      onSuspend({ filter: page.filter, cursors: page.cursors, selection: selection.current,
+        position: positionToRestore.current ?? { focusId, scrollTop: window.scrollY } })
+    }
+
+    permission.addEventListener('abort', suspend)
+    return () => permission.removeEventListener('abort', suspend)
+  }, [onSuspend, page.cursors, page.filter, permission])
+
+  useLayoutEffect(() => {
+    if (itemId !== null || page.kind !== 'ready' || !positionToRestore.current) return
+    restoreGalleryPosition(positionToRestore.current, heading.current)
+    positionToRestore.current = null
+  }, [itemId, page.kind])
 
   const reportDetailIssue = useCallback((issue: GalleryAccessIssue) => {
     onAccessIssue(issue, page.filter)
   }, [onAccessIssue, page.filter])
 
   function showItem(selectedItemId: string) {
-    returnPosition.current = { itemId: selectedItemId, scrollTop: window.scrollY }
+    selection.current = { itemId: selectedItemId,
+      returnPosition: { focusId: 'gallery-item-' + selectedItemId, scrollTop: window.scrollY } }
     setItemId(selectedItemId)
+  }
+
+  function back() {
+    positionToRestore.current = selection.current?.returnPosition ?? null
+    selection.current = null
+    setItemId(null)
+  }
+
+  function changeFilter(filter: GalleryFilter) {
+    if (filter === page.filter) return
+    positionToRestore.current = null
+    selection.current = null
+    setItemId(null)
+    void loadPage(filter, [null])
   }
 
   function navigatePage(cursors: (string | null)[]) {
@@ -73,20 +101,20 @@ export function EventGallery({ eventId, initialFilter, permission, onAccessIssue
     void loadPage(page.filter, cursors)
   }
 
-  if (itemId !== null) {
-    return <GalleryViewer eventId={eventId} itemId={itemId} permission={permission}
-      onBack={() => setItemId(null)} onAccessIssue={reportDetailIssue} />
+  if (itemId !== null && page.kind === 'ready') {
+    return <GalleryViewer eventId={eventId} itemId={itemId} permission={permission} surface={surface}
+      positionToRestore={positionToRestore} onBack={back} onAccessIssue={reportDetailIssue} />
   }
 
   const nextCursor = page.kind === 'ready' ? page.data.nextCursor : null
   const hasPrevious = page.cursors.length > 1
   return (
-    <section aria-label="Galeria de lembranças" className="event-gallery">
-      <h2 ref={heading} tabIndex={-1}>Galeria de lembranças</h2>
+    <section ref={surface} aria-label="Galeria de lembranças" className="event-gallery">
+      <h2 id="gallery-title" ref={heading} tabIndex={-1}>Galeria de lembranças</h2>
       <div role="group" aria-label="Filtrar lembranças" className="gallery-controls">
         {filters.map(filter => (
-          <button key={filter.value} type="button" className="gallery-secondary" aria-pressed={page.filter === filter.value}
-            onClick={() => { if (filter.value !== page.filter) void loadPage(filter.value, [null]) }}>
+          <button key={filter.value} id={'gallery-filter-' + filter.value} type="button" className="gallery-secondary"
+            aria-pressed={page.filter === filter.value} onClick={() => changeFilter(filter.value)}>
             {filter.label}
           </button>
         ))}
@@ -118,9 +146,9 @@ export function EventGallery({ eventId, initialFilter, permission, onAccessIssue
       </div>
       {page.kind !== 'loading' && (hasPrevious || nextCursor !== null) && (
         <nav aria-label="Paginação das lembranças" className="gallery-controls">
-          {hasPrevious && <button type="button" className="gallery-secondary"
+          {hasPrevious && <button id="gallery-previous" type="button" className="gallery-secondary"
             onClick={() => navigatePage(page.cursors.slice(0, -1))}>Página anterior</button>}
-          {nextCursor !== null && <button type="button"
+          {nextCursor !== null && <button id="gallery-next" type="button"
             onClick={() => navigatePage([...page.cursors, nextCursor])}>Próxima página</button>}
         </nav>
       )}
