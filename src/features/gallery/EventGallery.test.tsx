@@ -113,27 +113,107 @@ it('abre o texto da página filtrada e restaura página, seleção de filtro e f
   ])
 })
 
-it('retira a galeria durante a revalidação de abertura e descarta o detalhe em trânsito ao fechar', async () => {
+it('reconsulta a página e o detalhe após verificar a abertura e recupera o ponto de retorno', async () => {
+  const recheck = request()
+  const refreshedPage = request()
+  const refreshedDetail = request()
+  const filteredPath = gallery + '?filter=testimonial'
+  const cursorPath = filteredPath + '&cursor=cursor-pagina-2'
+  const detailPath = gallery + '/text-21'
+  const updatedItem = { ...second, senderName: 'Autora da página revalidada' }
+  const scrollTo = vi.fn()
+  vi.stubGlobal('scrollTo', scrollTo)
+
+  api.mockResolvedValueOnce(open)
+    .mockResolvedValueOnce(page([]))
+    .mockResolvedValueOnce(page([first], 'cursor-pagina-2'))
+    .mockResolvedValueOnce(page([second]))
+    .mockResolvedValueOnce({ kind: 'ok', payload: { ...second, text: 'Texto anterior', durationSeconds: null } })
+    .mockReturnValueOnce(recheck.pending)
+    .mockImplementation(path => {
+      if (path === cursorPath) return refreshedPage.pending
+      if (path === detailPath) return refreshedDetail.pending
+      return Promise.resolve({ kind: 'network' })
+    })
+  renderGallery()
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Depoimentos' }))
+  await screen.findByRole('button', item(first.senderName))
+  fireEvent.click(screen.getByRole('button', { name: 'Próxima página' }))
+  vi.stubGlobal('scrollY', 260)
+  fireEvent.click(await screen.findByRole('button', item(second.senderName)))
+  await screen.findByText('Texto anterior')
+  const detailSignal = api.mock.calls.find(([path]) => path === detailPath)?.[1]
+  const initialRequests = calls().length
+
+  act(() => window.dispatchEvent(new Event('focus')))
+  expect(screen.getByText('Verificando a abertura…')).toBeTruthy()
+  expect(screen.queryByRole('heading', { name: 'Visualizar lembrança' })).toBeNull()
+  expect(screen.queryByText('Texto anterior')).toBeNull()
+  expect(detailSignal?.aborted).toBe(true)
+  expect(calls().slice(initialRequests)).toEqual([opening])
+
+  await act(async () => recheck.resolve(open))
+  await waitFor(() => expect(calls().slice(initialRequests)).toContain(cursorPath))
+  expect(screen.queryByText('Texto anterior')).toBeNull()
+  expect(screen.queryByText(second.senderName)).toBeNull()
+  await act(async () => refreshedPage.resolve(page([updatedItem])))
+  await waitFor(() => expect(calls().slice(initialRequests)).toContain(detailPath))
+  expect(screen.queryByText('Texto anterior')).toBeNull()
+  await act(async () => refreshedDetail.resolve({
+    kind: 'ok', payload: { ...updatedItem, text: 'Texto revalidado', durationSeconds: null },
+  }))
+  expect(await screen.findByText('Texto revalidado')).toBeTruthy()
+
+  vi.stubGlobal('scrollY', 0)
+  fireEvent.click(screen.getByRole('button', { name: 'Voltar à galeria' }))
+  const source = await screen.findByRole('button', item(updatedItem.senderName))
+  expect(screen.getByRole('button', { name: 'Depoimentos', pressed: true })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Página anterior' })).toBeTruthy()
+  await waitFor(() => expect(document.activeElement).toBe(source))
+  expect(scrollTo).toHaveBeenCalledWith(0, 260)
+  expect(calls().slice(initialRequests)).toHaveLength(3)
+})
+
+it('descarta o detalhe em trânsito ao fechar e reinicia a galeria ao reabrir', async () => {
   const detail = request()
   const recheck = request()
   api.mockResolvedValueOnce(open)
-    .mockResolvedValueOnce(page([first]))
+    .mockResolvedValueOnce(page([]))
+    .mockResolvedValueOnce(page([first], 'cursor-pagina-2'))
+    .mockResolvedValueOnce(page([second]))
     .mockReturnValueOnce(detail.pending)
     .mockReturnValueOnce(recheck.pending)
+    .mockResolvedValueOnce(open)
+    .mockResolvedValueOnce(page([photo]))
   renderGallery()
 
-  fireEvent.click(await screen.findByRole('button', item(first.senderName)))
-  await waitFor(() => expect(calls()).toEqual([opening, gallery + '?filter=all', gallery + '/text-20']))
+  fireEvent.click(await screen.findByRole('button', { name: 'Depoimentos' }))
+  await screen.findByRole('button', item(first.senderName))
+  fireEvent.click(screen.getByRole('button', { name: 'Próxima página' }))
+  fireEvent.click(await screen.findByRole('button', item(second.senderName)))
+  const detailPath = gallery + '/text-21'
+  await waitFor(() => expect(calls().at(-1)).toBe(detailPath))
   act(() => window.dispatchEvent(new Event('focus')))
 
   expect(screen.queryByRole('heading', { name: 'Visualizar lembrança' })).toBeNull()
-  expect(screen.queryByText(first.senderName)).toBeNull()
-  expect(api.mock.calls[2]?.[1].aborted).toBe(true)
-  await act(async () => detail.resolve({ kind: 'ok', payload: { ...first, text: 'Texto fora de hora', durationSeconds: null } }))
+  expect(screen.queryByText(second.senderName)).toBeNull()
+  expect(api.mock.calls.find(([path]) => path === detailPath)?.[1].aborted).toBe(true)
+  await act(async () => detail.resolve({ kind: 'ok', payload: { ...second, text: 'Texto fora de hora', durationSeconds: null } }))
   expect(screen.queryByText('Texto fora de hora')).toBeNull()
   await act(async () => recheck.resolve(closed))
   expect(await screen.findByRole('timer', { name: 'Tempo até a abertura' })).toBeTruthy()
-  expect(calls()).toEqual([opening, gallery + '?filter=all', gallery + '/text-20', opening])
+
+  act(() => window.dispatchEvent(new Event('focus')))
+  await screen.findByText(photo.senderName)
+  expect(screen.getByRole('button', { name: 'Tudo', pressed: true })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Página anterior' })).toBeNull()
+  expect(screen.queryByText(second.senderName)).toBeNull()
+  expect(calls()).toEqual([
+    opening, gallery + '?filter=all', gallery + '?filter=testimonial',
+    gallery + '?filter=testimonial&cursor=cursor-pagina-2', detailPath, opening,
+    opening, gallery + '?filter=all',
+  ])
 })
 
 it('remove conteúdo antes de suspender a página e confirma a abertura ao sair do cache', async () => {
