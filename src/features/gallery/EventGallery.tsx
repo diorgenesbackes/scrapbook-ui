@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { GalleryImage } from './GalleryImage'
 import { GalleryItemMetadata, galleryMediaName } from './GalleryItemMetadata'
 import { GalleryViewer } from './GalleryViewer'
@@ -42,11 +42,18 @@ export function EventGallery({ eventId, initialNavigation, permission, serverNow
   const [selection, setSelection] = useState(initial.selection)
   const [sequencePage, setSequencePage] = useState<GallerySequencePage | null>(null)
   const [feedback, setFeedback] = useState<SequenceFeedback>({ kind: 'idle' })
+  const [itemScope, setItemScope] = useState(() => ({ controller: new AbortController(), revision: 0 }))
+  const itemPermission = useMemo(() => AbortSignal.any([permission, itemScope.controller.signal]), [permission, itemScope])
+  const visitedPages = useRef(new Map<string | null, GallerySequencePage>())
   const request = useRef<AbortController | null>(null)
   const sequenceRequest = useRef<AbortController | null>(null)
   const positionToRestore = useRef(initial.position)
   const surface = useRef<HTMLElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
+
+  const resetItemScope = useCallback(() => {
+    setItemScope(current => ({ controller: new AbortController(), revision: current.revision + 1 }))
+  }, [])
 
   const loadPage = useCallback(async (filter: GalleryFilter, cursors: (string | null)[]) => {
     request.current?.abort()
@@ -54,11 +61,15 @@ export function EventGallery({ eventId, initialNavigation, permission, serverNow
     const active = new AbortController()
     request.current = active
     const signal = AbortSignal.any([permission, active.signal])
+    const cursor = cursors.at(-1) ?? null
     setPage({ kind: 'loading', filter, cursors })
-    const result = await getGalleryPage(eventId, filter, cursors.at(-1) ?? null, signal)
+    const result = await getGalleryPage(eventId, filter, cursor, signal)
     if (signal.aborted || result.kind === 'cancelled') return
     if (result.kind === 'access') onAccessIssue(result.issue, filter)
-    else setPage({ ...result, filter, cursors })
+    else {
+      if (result.kind === 'ready') visitedPages.current.set(cursor, toSequencePage(result.data))
+      setPage({ ...result, filter, cursors })
+    }
   }, [eventId, onAccessIssue, permission])
 
   useEffect(() => {
@@ -68,11 +79,13 @@ export function EventGallery({ eventId, initialNavigation, permission, serverNow
       request.current = null
       sequenceRequest.current?.abort()
       sequenceRequest.current = null
+      visitedPages.current.clear()
     }
   }, [initial, loadPage])
 
   useLayoutEffect(() => {
     function suspend() {
+      visitedPages.current.clear()
       const active = document.activeElement
       const focusId = active && surface.current?.contains(active) ? active.id || null : null
       onSuspend({ filter: page.filter, cursors: page.cursors, selection,
@@ -93,20 +106,28 @@ export function EventGallery({ eventId, initialNavigation, permission, serverNow
     onAccessIssue(issue, page.filter)
   }, [onAccessIssue, page.filter])
 
-  const loadSequencePage = useCallback(async (cursors: (string | null)[], onPage: (data: GallerySequencePage) => void) => {
+  const loadSequencePage = useCallback(async (
+    cursors: (string | null)[],
+    onPage: (data: GallerySequencePage) => void,
+    onSettled?: () => void,
+  ) => {
     if (permission.aborted || sequenceRequest.current) return
     const active = new AbortController()
     sequenceRequest.current = active
     const signal = AbortSignal.any([permission, active.signal])
+    const cursor = cursors.at(-1) ?? null
     setFeedback({ kind: 'loading' })
-    const result = await getGalleryPage(eventId, page.filter, cursors.at(-1) ?? null, signal)
+    const result = await getGalleryPage(eventId, page.filter, cursor, signal)
     if (sequenceRequest.current === active) sequenceRequest.current = null
     if (signal.aborted || result.kind === 'cancelled') return
+    onSettled?.()
     if (result.kind === 'access') reportDetailIssue(result.issue)
     else if (result.kind === 'failed') setFeedback(result)
     else {
+      const sequence = toSequencePage(result.data)
+      visitedPages.current.set(cursor, sequence)
       setFeedback({ kind: 'idle' })
-      onPage(toSequencePage(result.data))
+      onPage(sequence)
     }
   }, [eventId, page.filter, permission, reportDetailIssue])
 
@@ -129,6 +150,7 @@ export function EventGallery({ eventId, initialNavigation, permission, serverNow
   function back() {
     sequenceRequest.current?.abort()
     sequenceRequest.current = null
+    if (itemScope.controller.signal.aborted) resetItemScope()
     positionToRestore.current = selection?.returnPosition ?? null
     setSelection(null)
     setSequencePage(null)
@@ -137,6 +159,7 @@ export function EventGallery({ eventId, initialNavigation, permission, serverNow
 
   function changeFilter(filter: GalleryFilter) {
     if (filter === page.filter) return
+    visitedPages.current.clear()
     positionToRestore.current = null
     void loadPage(filter, [null])
   }
@@ -156,15 +179,27 @@ export function EventGallery({ eventId, initialNavigation, permission, serverNow
     const cursor = sequencePage.nextCursor
     if (next ? cursor === null : selection.cursors.length < 2) return
     const cursors = next && cursor !== null ? [...selection.cursors, cursor] : selection.cursors.slice(0, -1)
-    void loadSequencePage(cursors, data => {
-      const itemId = adjacentGalleryItem(sequencePage, data, direction)
+    const currentSelection = selection
+    const currentPage = sequencePage
+    function selectFrom(data: GallerySequencePage) {
+      const itemId = adjacentGalleryItem(currentPage, data, direction)
       if (itemId === undefined) {
         setFeedback({ kind: 'boundary', direction })
       } else {
+        setFeedback({ kind: 'idle' })
         setSequencePage(data)
-        setSelection({ ...selection, itemId, cursors })
+        setSelection({ ...currentSelection, itemId, cursors })
       }
-    })
+    }
+
+    itemScope.controller.abort()
+    const previous = next ? undefined : visitedPages.current.get(cursors.at(-1) ?? null)
+    if (previous) {
+      resetItemScope()
+      selectFrom(previous)
+    } else {
+      void loadSequencePage(cursors, selectFrom, resetItemScope)
+    }
   }
 
   function navigatePage(cursors: (string | null)[]) {
@@ -188,8 +223,8 @@ export function EventGallery({ eventId, initialNavigation, permission, serverNow
       && (currentIndex < sequencePage.itemIds.length - 1 || sequencePage.nextCursor !== null)
     return (
       <GalleryViewer key={eventId + '/' + selection.itemId} eventId={eventId} itemId={selection.itemId}
-        permission={permission} serverNow={serverNow} surface={surface} positionToRestore={positionToRestore}
-        onBack={back} onAccessIssue={reportDetailIssue}>
+        permission={itemPermission} revision={itemScope.revision} serverNow={serverNow}
+        surface={surface} positionToRestore={positionToRestore} onBack={back} onAccessIssue={reportDetailIssue}>
         <nav className="gallery-controls" aria-label="Sequência de lembranças" aria-busy={feedback.kind === 'loading'}>
           <button id="gallery-previous-item" type="button" className="gallery-secondary"
             disabled={!hasPrevious || (feedback.kind === 'boundary' && feedback.direction === 'previous')}

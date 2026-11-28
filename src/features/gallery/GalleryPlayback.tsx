@@ -59,7 +59,7 @@ export function GalleryPlayback({ eventId, detail, mediaType, permission, server
   permission: AbortSignal
   serverNow: () => number
   onAccessIssue: (issue: GalleryAccessIssue) => void
-  onDetailChange: (detail: GalleryDetail) => void
+  onDetailChange: (detail: GalleryDetail, restoreFocus: boolean) => void
 }) {
   const [view, setView] = useState<PlaybackView>({ kind: 'idle' })
   const [playing, setPlaying] = useState(false)
@@ -154,10 +154,9 @@ export function GalleryPlayback({ eventId, detail, mediaType, permission, server
         failure(intent, result.kind === 'failed' ? result.correlationId : null)
         return false
       }
-      onDetailChange(result.data)
-      if (result.data.state === 'available') return true
-      setView({ kind: 'idle' })
-      return false
+      const available = result.data.state === 'available'
+      onDetailChange(result.data, !available && (surface.current?.contains(document.activeElement) ?? false))
+      return available
     }
 
     try {
