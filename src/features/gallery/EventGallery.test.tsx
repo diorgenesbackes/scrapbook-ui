@@ -76,7 +76,7 @@ it('mantém a troca de filtro feita antes de iniciar a consulta padrão', async 
     useLayoutEffect(() => {
       screen.getByRole('button', { name: 'Depoimentos' }).click()
     }, [])
-    return <EventGallery eventId="42" initialNavigation={null} permission={permission}
+    return <EventGallery eventId="42" initialNavigation={null} permission={permission} serverNow={() => 0}
       onSuspend={onSuspend} onAccessIssue={onAccessIssue} />
   }
 
