@@ -11,6 +11,10 @@ if [[ "${SITE_SUBMISSION_UPLOAD_ORIGIN:-}" != "${VITE_SUBMISSION_UPLOAD_ORIGIN:-
     echo "O ZIP do build diverge da origem esperada para o armazenamento de envio." >&2
     exit 1
 fi
+if [[ "${SITE_GALLERY_MEDIA_ORIGIN:-}" != "${VITE_GALLERY_MEDIA_ORIGIN:-}" ]]; then
+    echo "O ZIP do build diverge da origem esperada para a mídia privada da galeria." >&2
+    exit 1
+fi
 unzip -p "$SITE_ARCHIVE" release.json |
     jq -e --arg sha "${SITE_SHA:-${GITHUB_SHA:?}}" --arg version "${SITE_VERSION:-${RELEASE_VERSION:?}}" '
         . == {sha: $sha, version: $version}

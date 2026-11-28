@@ -59,7 +59,7 @@ export function EventMemoriesPage({ eventId }: { eventId: string }) {
           </section>
         ) : (
           <EventGallery key={verification} eventId={eventId} initialNavigation={navigation}
-            permission={view.permission} onSuspend={setNavigation} onAccessIssue={handleAccessIssue} />
+            permission={view.permission} serverNow={view.serverNow} onSuspend={setNavigation} onAccessIssue={handleAccessIssue} />
         )
       ) : (
         <section aria-label="Abertura das lembranças" aria-busy={view.kind === 'loading'}>

@@ -1,4 +1,5 @@
-import { getJson } from '../../lib/httpClient'
+import { environment } from '../../config/environment'
+import { getJson, postJson } from '../../lib/httpClient'
 
 export type GalleryCategory = 'testimonial' | 'moment'
 export type GalleryFilter = 'all' | GalleryCategory
@@ -12,7 +13,9 @@ export type GalleryItem = {
   caption: string | null
   state: 'available' | 'processing' | 'unavailable'
 }
-export type GalleryPage = { items: GalleryItem[]; nextCursor: string | null }
+export type GalleryImageSource = { url: string; expiresAt: number }
+type GalleryPageItem = GalleryItem & { thumbnail: GalleryImageSource | null }
+export type GalleryPage = { items: GalleryPageItem[]; nextCursor: string | null }
 export type GalleryDetail = GalleryItem & { text: string | null }
 export type GalleryAccessIssue = 'expired' | 'locked' | 'not-found' | 'invalid-cursor'
 
@@ -22,9 +25,11 @@ type GalleryResult<T> =
   | { kind: 'cancelled' }
   | { kind: 'failed'; correlationId: string | null }
 
+type GalleryImageResult = GalleryResult<GalleryImageSource> | { kind: 'not-ready' }
 type JsonResult = Awaited<ReturnType<typeof getJson>>
 
 const civilPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,7})?$/
+const imageExpiryPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,7})?(Z|\+00:00)$/
 const correlationPattern = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 
 function object(value: unknown): Record<string, unknown> | null {
@@ -44,6 +49,21 @@ function parseItem(item: Record<string, unknown> | null): GalleryItem | null {
   return { id, category, mediaType, receivedAt, senderName, caption, state }
 }
 
+function parseImage(payload: unknown): GalleryImageSource | null {
+  const value = object(payload)
+  const origin = environment.galleryMediaOrigin
+  if (!origin || typeof value?.url !== 'string' || !value.url.startsWith(origin + '/')
+      || typeof value.expiresAt !== 'string' || !imageExpiryPattern.test(value.expiresAt)) return null
+  const expiresAt = Date.parse(value.expiresAt)
+  if (!Number.isFinite(expiresAt) || /[\s\\#]/.test(value.url)) return null
+  try {
+    const url = new URL(value.url)
+    return url.origin === origin && url.search ? { url: value.url, expiresAt } : null
+  } catch {
+    return null
+  }
+}
+
 function parsePage(payload: unknown): GalleryPage | null {
   const page = object(payload)
   if (!page || !Array.isArray(page.items) || page.items.length > 10) return null
@@ -52,11 +72,13 @@ function parsePage(payload: unknown): GalleryPage | null {
     if (typeof nextCursor !== 'string' || nextCursor.length === 0 || nextCursor.length > 512) return null
   } else if (hasMore !== false || nextCursor !== null) return null
 
-  const items: GalleryItem[] = []
+  const items: GalleryPageItem[] = []
   for (const value of page.items) {
-    const item = parseItem(object(value))
+    const entry = object(value)
+    const item = parseItem(entry)
     if (!item) return null
-    items.push(item)
+    const thumbnail = item.mediaType === 'photo' && item.state === 'available' ? parseImage(entry?.thumbnail) : null
+    items.push({ ...item, thumbnail })
   }
   return { items, nextCursor }
 }
@@ -96,8 +118,24 @@ export async function getGalleryPage(eventId: string, filter: GalleryFilter, cur
   return data ? { kind: 'ready', data } : failure(response, cursor)
 }
 
+function itemPath(eventId: string, itemId: string) {
+  return galleryPath(eventId) + '/' + encodeURIComponent(itemId)
+}
+
 export async function getGalleryItem(eventId: string, itemId: string, signal: AbortSignal): Promise<GalleryResult<GalleryDetail>> {
-  const response = await getJson(galleryPath(eventId) + '/' + encodeURIComponent(itemId), signal)
+  const response = await getJson(itemPath(eventId, itemId), signal)
   const data = response.kind === 'ok' ? parseDetail(response.payload, itemId) : null
   return data ? { kind: 'ready', data } : failure(response)
+}
+
+export async function grantGalleryImage(eventId: string, itemId: string, signal: AbortSignal): Promise<GalleryImageResult> {
+  const response = await postJson(itemPath(eventId, itemId) + '/media-access', { variant: 'image' }, undefined, signal)
+  if (response.kind === 'ok' && object(response.payload)?.contentType === 'image/jpeg') {
+    const data = parseImage(response.payload)
+    if (data) return { kind: 'ready', data }
+  }
+  if (response.kind === 'http' && response.status === 409 && object(response.payload)?.code === 'GALLERY_MEDIA_NOT_READY') {
+    return { kind: 'not-ready' }
+  }
+  return failure(response)
 }

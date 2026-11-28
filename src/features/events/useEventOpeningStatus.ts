@@ -9,7 +9,7 @@ const boundaryRetryMilliseconds = 250
 type OpeningView =
   | { kind: 'loading' }
   | Exclude<OpeningStatusResult, { kind: 'ready' }>
-  | { kind: 'open'; permission: AbortSignal }
+  | { kind: 'open'; permission: AbortSignal; serverNow: () => number }
   | { kind: 'closed'; opensOn: string; remaining: number }
 
 type OpeningCheck = { eventId: string; verification: number; view: OpeningView }
@@ -25,6 +25,12 @@ export function useEventOpeningStatus(eventId: string, onAccessLost: () => void)
     let refreshTimer: number | undefined
     let countdownTimer: number | undefined
     let permission = new AbortController()
+    let serverAnchorTime = 0
+    let serverAnchorReceivedAt = 0
+
+    function serverNow() {
+      return serverAnchorTime + Math.max(0, performance.now() - serverAnchorReceivedAt)
+    }
 
     function show(view: OpeningView) {
       setCheck({ eventId, verification: revision.current, view })
@@ -65,11 +71,13 @@ export function useEventOpeningStatus(eventId: string, onAccessLost: () => void)
 
       const data = result.data
       if (data.contentState === 'open') {
+        serverAnchorTime = data.serverTime
+        serverAnchorReceivedAt = performance.now()
         if (permission.signal.aborted) {
           permission = new AbortController()
           revision.current += 1
         }
-        show({ kind: 'open', permission: permission.signal })
+        show({ kind: 'open', permission: permission.signal, serverNow })
         refreshTimer = window.setTimeout(() => void refresh(false), pollMilliseconds)
         return
       }
