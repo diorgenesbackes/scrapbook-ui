@@ -3,7 +3,7 @@ import { GalleryImage } from './GalleryImage'
 import { GalleryItemMetadata, galleryMediaName } from './GalleryItemMetadata'
 import { GalleryViewer } from './GalleryViewer'
 import {
-  adjacentGalleryItem, firstGalleryPage, restoreGalleryPosition, toSequencePage,
+  adjacentGalleryItem, firstGalleryPage, preserveGalleryNavigation, restoreGalleryPosition, toSequencePage,
   type GalleryDirection, type GalleryNavigation, type GallerySequencePage,
 } from './galleryNavigation'
 import { getGalleryPage, type GalleryAccessIssue, type GalleryFilter, type GalleryMediaSource, type GalleryPage } from './galleryService'
@@ -86,6 +86,7 @@ export function EventGallery({ eventId, initialNavigation, permission, serverNow
   useLayoutEffect(() => {
     function suspend() {
       visitedPages.current.clear()
+      if (permission.reason !== preserveGalleryNavigation) return
       const active = document.activeElement
       const focusId = active && surface.current?.contains(active) ? active.id || null : null
       onSuspend({ filter: page.filter, cursors: page.cursors, selection,

@@ -37,13 +37,13 @@ export function EventMemoriesPage({ eventId }: { eventId: string }) {
       return
     }
     const newVerification = retry()
+    if (newVerification === undefined) return
     if (issue === 'invalid-cursor') {
       setNavigation(firstGalleryPage(filter))
     } else {
-      clearNavigation()
-      if (newVerification !== undefined) setRecovery({ verification: newVerification, issue })
+      setRecovery({ verification: newVerification, issue })
     }
-  }, [clearNavigation, expire, retry])
+  }, [expire, retry])
 
   return (
     <main id="conteudo" className="main event-page" tabIndex={-1}>
