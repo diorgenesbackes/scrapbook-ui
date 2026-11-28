@@ -20,9 +20,10 @@ def package(directory, api_origin, sha, version, submission_upload_origin="", ga
         raise ValueError("Execute o build antes de preparar o artefato.")
     connect_origins = " ".join(origin for origin in ("'self'", api_origin, submission_upload_origin) if origin)
     image_origins = " ".join(origin for origin in ("'self' data: blob:", gallery_media_origin) if origin)
+    media_origins = " ".join(origin for origin in ("'self' blob:", gallery_media_origin) if origin)
     csp = (
         "default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self'; "
-        f"img-src {image_origins}; media-src 'self' blob:; connect-src {connect_origins}; object-src 'none'; base-uri 'self'; "
+        f"img-src {image_origins}; media-src {media_origins}; connect-src {connect_origins}; object-src 'none'; base-uri 'self'; "
         "frame-ancestors 'none'; form-action 'self'"
     )
     headers = {

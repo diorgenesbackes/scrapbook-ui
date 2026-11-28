@@ -1,34 +1,38 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { GalleryImage, type GalleryImageIssue } from './GalleryImage'
+import { GalleryPlayback } from './GalleryPlayback'
 import { GalleryItemMetadata } from './GalleryItemMetadata'
 import { restoreGalleryPosition, type GalleryPosition } from './galleryNavigation'
-import { getGalleryItem, grantGalleryImage, type GalleryAccessIssue, type GalleryDetail, type GalleryImageSource } from './galleryService'
+import { getGalleryItem, grantGalleryImage, type GalleryAccessIssue, type GalleryDetail, type GalleryMediaSource } from './galleryService'
 
 type PhotoView =
   | { kind: 'idle' | 'loading' | 'expired' | 'not-ready' }
-  | { kind: 'ready'; source: GalleryImageSource }
+  | { kind: 'ready'; source: GalleryMediaSource }
   | { kind: 'failed'; correlationId: string | null }
 
 type DetailView =
-  | { kind: 'loading' }
+  | { kind: 'loading' | 'interrupted' }
   | { kind: 'ready'; data: GalleryDetail; photo: PhotoView }
   | { kind: 'failed'; correlationId: string | null }
 
-export function GalleryViewer({ eventId, itemId, permission, serverNow, surface, positionToRestore, onBack, onAccessIssue }: {
+export function GalleryViewer({ eventId, itemId, permission, revision, serverNow, surface, positionToRestore, onBack, onAccessIssue, children }: {
   eventId: string
   itemId: string
   permission: AbortSignal
+  revision: number
   serverNow: () => number
   surface: RefObject<HTMLElement | null>
   positionToRestore: RefObject<GalleryPosition | null>
   onBack: () => void
   onAccessIssue: (issue: GalleryAccessIssue) => void
+  children: ReactNode
 }) {
   const [view, setView] = useState<DetailView>({ kind: 'loading' })
   const heading = useRef<HTMLHeadingElement>(null)
   const request = useRef<AbortController | null>(null)
+  const initialPermission = useRef(permission)
 
-  const loadItem = useCallback(async () => {
+  const loadItem = useCallback(async (permission: AbortSignal) => {
     request.current?.abort()
     if (permission.aborted) return
     const active = new AbortController()
@@ -66,12 +70,25 @@ export function GalleryViewer({ eventId, itemId, permission, serverNow, surface,
       const photo: PhotoView = result.kind === 'ready' ? { kind: 'ready', source: result.data } : result
       setView({ kind: 'ready', data: detail, photo })
     }
-  }, [eventId, itemId, onAccessIssue, permission])
+  }, [eventId, itemId, onAccessIssue])
 
   useEffect(() => {
-    void loadItem()
+    void loadItem(initialPermission.current)
     return () => request.current?.abort()
   }, [loadItem])
+
+  useLayoutEffect(() => {
+    function discardMedia() {
+      setView(current => {
+        if (current.kind === 'loading') return { kind: 'interrupted' }
+        if (current.kind !== 'ready' || current.photo.kind === 'idle') return current
+        return { ...current, photo: { kind: 'idle' } }
+      })
+    }
+
+    permission.addEventListener('abort', discardMedia)
+    return () => permission.removeEventListener('abort', discardMedia)
+  }, [permission])
 
   useLayoutEffect(() => {
     heading.current?.focus({ preventScroll: positionToRestore.current !== null })
@@ -85,15 +102,20 @@ export function GalleryViewer({ eventId, itemId, permission, serverNow, surface,
 
   function retry() {
     heading.current?.focus()
-    void loadItem()
+    void loadItem(permission)
   }
 
-  function removeImage(source: GalleryImageSource, issue: GalleryImageIssue) {
+  function removeImage(source: GalleryMediaSource, issue: GalleryImageIssue) {
     setView(current => {
       if (current.kind !== 'ready' || current.photo.kind !== 'ready' || current.photo.source !== source) return current
       const photo: PhotoView = issue === 'expired' ? { kind: 'expired' } : { kind: 'failed', correlationId: null }
       return { ...current, photo }
     })
+  }
+
+  function updateDetail(data: GalleryDetail, restoreFocus: boolean) {
+    if (restoreFocus) heading.current?.focus()
+    setView(current => current.kind === 'ready' ? { ...current, data } : current)
   }
 
   function back() {
@@ -107,6 +129,9 @@ export function GalleryViewer({ eventId, itemId, permission, serverNow, surface,
       <button id="gallery-back" type="button" className="gallery-secondary" onClick={back}>Voltar à galeria</button>
       <div aria-busy={view.kind === 'loading'}>
         {view.kind === 'loading' && <p role="status">Carregando lembrança…</p>}
+        {view.kind === 'interrupted' && !permission.aborted && (
+          <button type="button" className="gallery-secondary" onClick={retry}>Consultar novamente</button>
+        )}
         {view.kind === 'failed' && (
           <>
             <p role="alert">Não foi possível carregar a lembrança.</p>
@@ -119,7 +144,13 @@ export function GalleryViewer({ eventId, itemId, permission, serverNow, surface,
             <h3>{view.data.senderName}</h3>
             <GalleryItemMetadata item={view.data} />
             {view.data.text !== null && <p className="gallery-viewer-text">{view.data.text}</p>}
-            {view.data.mediaType === 'photo' && (
+            {!permission.aborted && (view.data.mediaType === 'audio' || view.data.mediaType === 'video') && (
+              view.data.state === 'available' ? (
+                <GalleryPlayback key={revision} eventId={eventId} detail={view.data} mediaType={view.data.mediaType}
+                  permission={permission} serverNow={serverNow} onAccessIssue={onAccessIssue} onDetailChange={updateDetail} />
+              ) : <button type="button" className="gallery-secondary" onClick={retry}>Consultar novamente</button>
+            )}
+            {!permission.aborted && view.data.mediaType === 'photo' && (
               <div className="gallery-photo-content" aria-busy={view.photo.kind === 'loading'}>
                 {view.photo.kind === 'loading' && <p role="status">Carregando foto…</p>}
                 {view.photo.kind === 'ready' && (
@@ -142,6 +173,7 @@ export function GalleryViewer({ eventId, itemId, permission, serverNow, surface,
           </article>
         )}
       </div>
+      {children}
     </section>
   )
 }
