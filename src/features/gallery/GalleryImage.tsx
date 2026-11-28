@@ -3,9 +3,10 @@ import type { GalleryImageSource } from './galleryService'
 
 export type GalleryImageIssue = 'expired' | 'failed'
 
-export function GalleryImage({ source, permission, alt, thumbnail = false, onUnavailable }: {
+export function GalleryImage({ source, permission, serverNow, alt, thumbnail = false, onUnavailable }: {
   source: GalleryImageSource
   permission: AbortSignal
+  serverNow: () => number
   alt: string
   thumbnail?: boolean
   onUnavailable: (source: GalleryImageSource, issue: GalleryImageIssue) => void
@@ -16,7 +17,7 @@ export function GalleryImage({ source, permission, alt, thumbnail = false, onUna
   useLayoutEffect(() => {
     const element = image.current
     if (!element || permission.aborted) return
-    const remaining = source.expiresAt - Date.now()
+    const remaining = source.expiresAt - serverNow()
     if (remaining <= 0) {
       reportExpiry()
       return
@@ -36,7 +37,7 @@ export function GalleryImage({ source, permission, alt, thumbnail = false, onUna
       permission.removeEventListener('abort', clearSource)
       clearSource()
     }
-  }, [permission, source])
+  }, [permission, serverNow, source])
 
   return (
     <img ref={image} alt={alt} className={thumbnail ? 'gallery-thumbnail' : 'gallery-photo'}

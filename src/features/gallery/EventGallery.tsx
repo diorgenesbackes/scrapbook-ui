@@ -21,10 +21,11 @@ type PageView = {
   | { kind: 'failed'; correlationId: string | null }
 )
 
-export function EventGallery({ eventId, initialNavigation, permission, onSuspend, onAccessIssue }: {
+export function EventGallery({ eventId, initialNavigation, permission, serverNow, onSuspend, onAccessIssue }: {
   eventId: string
   initialNavigation: GalleryNavigation | null
   permission: AbortSignal
+  serverNow: () => number
   onSuspend: (navigation: GalleryNavigation) => void
   onAccessIssue: (issue: GalleryAccessIssue, filter: GalleryFilter) => void
 }) {
@@ -115,7 +116,7 @@ export function EventGallery({ eventId, initialNavigation, permission, onSuspend
   }
 
   if (itemId !== null && page.kind === 'ready') {
-    return <GalleryViewer eventId={eventId} itemId={itemId} permission={permission} surface={surface}
+    return <GalleryViewer eventId={eventId} itemId={itemId} permission={permission} serverNow={serverNow} surface={surface}
       positionToRestore={positionToRestore} onBack={back} onAccessIssue={reportDetailIssue} />
   }
 
@@ -152,7 +153,7 @@ export function EventGallery({ eventId, initialNavigation, permission, onSuspend
                   <h3>{item.senderName}</h3>
                   <GalleryItemMetadata item={item} />
                   {item.mediaType === 'photo' && item.state === 'available' && (item.thumbnail
-                    ? <GalleryImage source={item.thumbnail} permission={permission} thumbnail alt={'Miniatura da foto de ' + item.senderName}
+                    ? <GalleryImage source={item.thumbnail} permission={permission} serverNow={serverNow} thumbnail alt={'Miniatura da foto de ' + item.senderName}
                         onUnavailable={source => removeThumbnail(item.id, source)} />
                     : <p className="gallery-item-state">Miniatura indisponível.</p>)}
                   <button id={'gallery-item-' + item.id} type="button" className="gallery-secondary"
