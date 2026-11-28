@@ -155,7 +155,7 @@ export function EventGallery({ eventId, initialNavigation, permission, serverNow
                   {item.mediaType === 'photo' && item.state === 'available' && (item.thumbnail
                     ? <GalleryImage source={item.thumbnail} permission={permission} serverNow={serverNow} thumbnail alt={'Miniatura da foto de ' + item.senderName}
                         onUnavailable={source => removeThumbnail(item.id, source)} />
-                    : <p className="gallery-item-state">Miniatura indisponível.</p>)}
+                    : <p className="gallery-item-state gallery-thumbnail gallery-thumbnail-placeholder">Miniatura indisponível.</p>)}
                   <button id={'gallery-item-' + item.id} type="button" className="gallery-secondary"
                     aria-label={'Abrir ' + galleryMediaName(item.mediaType) + ' de ' + item.senderName}
                     onClick={() => showItem(item.id)}>Abrir</button>
