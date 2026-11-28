@@ -41,7 +41,7 @@ function page(items: Array<typeof audio>, nextCursor: string | null = null) {
 }
 
 function detail(item: typeof audio) {
-  return ok({ ...item, text: null, durationSeconds: 45.5 })
+  return ok({ ...item, text: null, durationSeconds: item.state === 'available' ? 45.5 : null })
 }
 
 function grant(url: string, contentType = 'audio/mp4', lifetime = 120_000) {
@@ -227,11 +227,16 @@ it('exige nova autorização para buscar uma posição fora do buffer após expi
 it('percorre uma borda no filtro ativo e volta ao foco e à rolagem de origem', async () => {
   const filteredPath = galleryPath + '?filter=testimonial'
   const nextPath = filteredPath + '&cursor=pagina-seguinte'
+  const lateAudio = { ...audio, id: 'file-105', recordId: '55', receivedAt: '2032-02-28T15:00:30',
+    senderName: 'Denise', caption: 'Lembrança confirmada depois' }
+  const firstPage = vi.fn().mockReturnValueOnce(page([audio], 'pagina-seguinte'))
+    .mockReturnValue(page([audio, lateAudio], 'pagina-seguinte'))
   get.mockImplementation(async path => {
     if (path === openingPath) return opened()
     if (path === galleryPath + '?filter=all') return page([audio, video])
-    if (path === filteredPath) return page([audio], 'pagina-seguinte')
+    if (path === filteredPath) return firstPage()
     if (path === nextPath) return page([video])
+    if (path === galleryPath + '/' + lateAudio.id) return detail(lateAudio)
     if (path === audioPath) return detail(audio)
     if (path === videoPath) return detail(video)
     return { kind: 'network' }
@@ -250,6 +255,8 @@ it('percorre uma borda no filtro ativo e volta ao foco e à rolagem de origem', 
   expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Próximo' }).disabled).toBe(true)
   clickButton('Anterior')
   expect(await screen.findByText(audio.caption)).toBeTruthy()
+  expect(firstPage).toHaveBeenCalledTimes(1)
+  expect(get).not.toHaveBeenCalledWith(galleryPath + '/' + lateAudio.id, expect.any(AbortSignal))
   clickButton('Próximo')
   expect(await screen.findByText(video.caption)).toBeTruthy()
   expect(post).not.toHaveBeenCalled()
@@ -263,6 +270,106 @@ it('percorre uma borda no filtro ativo e volta ao foco e à rolagem de origem', 
   expect(within(list).queryByRole('button', { name: 'Abrir vídeo de Beto' })).toBeNull()
   expect(document.activeElement).toBe(origin)
   expect(window.scrollTo).toHaveBeenLastCalledWith(0, 648)
+})
+
+it.each([
+  { state: 'processing', message: 'Processando' },
+  { state: 'unavailable', message: 'Mídia temporariamente indisponível.' },
+])('consulta somente o detalhe para sair de $state após uma concessão 409', async ({ state, message }) => {
+  const updatedDetail = delayedResponse()
+  const readDetail = vi.fn().mockResolvedValueOnce(detail(audio))
+    .mockResolvedValueOnce(detail({ ...audio, state })).mockReturnValueOnce(updatedDetail.pending)
+  get.mockImplementation(async path => {
+    if (path === openingPath) return opened()
+    if (path === galleryPath + '?filter=all') return page([audio])
+    if (path === audioPath) return readDetail()
+    return { kind: 'network' }
+  })
+  post.mockResolvedValueOnce({ kind: 'http', status: 409, payload: { code: 'GALLERY_MEDIA_NOT_READY' }, retryAfter: null })
+    .mockResolvedValueOnce(grant(audioUrl))
+  render(gallery())
+  await openItem()
+  clickButton('Reproduzir')
+
+  expect(await screen.findByText(message)).toBeTruthy()
+  expect(readDetail).toHaveBeenCalledTimes(2)
+  expect(post).toHaveBeenCalledTimes(1)
+  expect(screen.queryByRole('button', { name: 'Reproduzir' })).toBeNull()
+  clickButton('Consultar novamente')
+  expect(readDetail).toHaveBeenCalledTimes(3)
+  expect(post).toHaveBeenCalledTimes(1)
+
+  await act(async () => updatedDetail.resolve(detail(audio)))
+  expect(await screen.findByRole('button', { name: 'Reproduzir' })).toBeTruthy()
+  expect(player('audio')?.getAttribute('src')).toBeNull()
+  expect(post).toHaveBeenCalledTimes(1)
+  expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled()
+
+  clickButton('Reproduzir')
+  await screen.findByRole('button', { name: 'Pausar' })
+  expect(post).toHaveBeenCalledTimes(2)
+  expect(player('audio')?.getAttribute('src')).toBe(audioUrl)
+})
+
+it.each([
+  { outcome: 'antes', scenario: 'quando a concessão chega antes da próxima página' },
+  { outcome: 'depois', scenario: 'quando a concessão chega depois da próxima página' },
+  { outcome: 'falha', scenario: 'quando a página falha e a pessoa volta a clicar em Reproduzir' },
+])('cancela a concessão antiga $scenario', async ({ outcome }) => {
+  const lateGrant = delayedResponse()
+  const nextPage = delayedResponse()
+  const firstPath = galleryPath + '?filter=all'
+  const nextPath = firstPath + '&cursor=pagina-seguinte'
+  const renewedUrl = audioUrl.replace('Signature=fixture', 'Signature=renewed')
+  get.mockImplementation(async path => {
+    if (path === openingPath) return opened()
+    if (path === firstPath) return page([audio], 'pagina-seguinte')
+    if (path === nextPath) return nextPage.pending
+    if (path === audioPath) return detail(audio)
+    if (path === videoPath) return detail(video)
+    return { kind: 'network' }
+  })
+  post.mockReturnValueOnce(lateGrant.pending).mockResolvedValueOnce(grant(renewedUrl))
+  const view = render(gallery())
+  await openItem()
+  const oldPlayer = player('audio')!
+  clickButton('Reproduzir')
+  const oldSignal = post.mock.calls[0]![3]
+  expect(oldSignal.aborted).toBe(false)
+
+  clickButton('Próximo')
+  expect(get).toHaveBeenCalledWith(nextPath, expect.any(AbortSignal))
+  expect(oldSignal.aborted).toBe(true)
+  expect(screen.getByText(audio.caption)).toBeTruthy()
+  expect(get).not.toHaveBeenCalledWith(videoPath, expect.any(AbortSignal))
+
+  if (outcome !== 'depois') await act(async () => lateGrant.resolve(grant(audioUrl)))
+  expect(oldPlayer.hasAttribute('src')).toBe(false)
+  expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled()
+
+  if (outcome === 'falha') {
+    await act(async () => nextPage.resolve({ kind: 'network' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('Não foi possível consultar a sequência.')
+    expect(screen.getByText(audio.caption)).toBeTruthy()
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled()
+
+    clickButton('Reproduzir')
+    await screen.findByRole('button', { name: 'Pausar' })
+    expect(post).toHaveBeenCalledTimes(2)
+    const freshSignal = post.mock.calls[1]![3]
+    expect(freshSignal).not.toBe(oldSignal)
+    expect(freshSignal.aborted).toBe(false)
+    expect(player('audio')?.getAttribute('src')).toBe(renewedUrl)
+  } else {
+    await act(async () => nextPage.resolve(page([video])))
+    expect(await screen.findByText(video.caption)).toBeTruthy()
+    if (outcome === 'depois') await act(async () => lateGrant.resolve(grant(audioUrl)))
+    expect(oldPlayer.hasAttribute('src')).toBe(false)
+    expect(view.container.querySelector('audio[src], video[src], source[src]')).toBeNull()
+    expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled()
+    expect(post).toHaveBeenCalledTimes(1)
+  }
 })
 
 it('retira a fonte e pausa ao detectar que o evento fechou', async () => {
