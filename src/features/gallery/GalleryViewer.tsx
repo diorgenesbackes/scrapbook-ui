@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { GalleryItemMetadata } from './GalleryItemMetadata'
+import { restoreGalleryPosition, type GalleryPosition } from './galleryNavigation'
 import { getGalleryItem, type GalleryAccessIssue, type GalleryDetail } from './galleryService'
 
 type DetailView =
@@ -7,10 +8,12 @@ type DetailView =
   | { kind: 'ready'; data: GalleryDetail }
   | { kind: 'failed'; correlationId: string | null }
 
-export function GalleryViewer({ eventId, itemId, permission, onBack, onAccessIssue }: {
+export function GalleryViewer({ eventId, itemId, permission, surface, positionToRestore, onBack, onAccessIssue }: {
   eventId: string
   itemId: string
   permission: AbortSignal
+  surface: RefObject<HTMLElement | null>
+  positionToRestore: RefObject<GalleryPosition | null>
   onBack: () => void
   onAccessIssue: (issue: GalleryAccessIssue) => void
 }) {
@@ -37,8 +40,14 @@ export function GalleryViewer({ eventId, itemId, permission, onBack, onAccessIss
   }, [loadItem])
 
   useLayoutEffect(() => {
-    heading.current?.focus()
-  }, [])
+    heading.current?.focus({ preventScroll: positionToRestore.current !== null })
+  }, [positionToRestore])
+
+  useLayoutEffect(() => {
+    if (view.kind === 'loading' || !positionToRestore.current) return
+    restoreGalleryPosition(positionToRestore.current, heading.current)
+    positionToRestore.current = null
+  }, [positionToRestore, view.kind])
 
   function back() {
     request.current?.abort()
@@ -46,9 +55,9 @@ export function GalleryViewer({ eventId, itemId, permission, onBack, onAccessIss
   }
 
   return (
-    <section className="gallery-viewer" aria-label="Visualizar lembrança">
-      <h2 ref={heading} tabIndex={-1}>Visualizar lembrança</h2>
-      <button type="button" className="gallery-secondary" onClick={back}>Voltar à galeria</button>
+    <section ref={surface} className="gallery-viewer" aria-label="Visualizar lembrança">
+      <h2 id="gallery-viewer-title" ref={heading} tabIndex={-1}>Visualizar lembrança</h2>
+      <button id="gallery-back" type="button" className="gallery-secondary" onClick={back}>Voltar à galeria</button>
       <div aria-busy={view.kind === 'loading'}>
         {view.kind === 'loading' && <p role="status">Carregando lembrança…</p>}
         {view.kind === 'failed' && (

@@ -15,7 +15,7 @@ type OpeningView =
 type OpeningCheck = { eventId: string; verification: number; view: OpeningView }
 type OpeningControls = { retry: () => number; expire: () => void }
 
-export function useEventOpeningStatus(eventId: string) {
+export function useEventOpeningStatus(eventId: string, onAccessLost: () => void) {
   const [check, setCheck] = useState<OpeningCheck>({ eventId, verification: 0, view: { kind: 'loading' } })
   const revision = useRef(0)
   const controls = useRef<OpeningControls | null>(null)
@@ -44,6 +44,11 @@ export function useEventOpeningStatus(eventId: string) {
       show({ kind: 'loading' })
     }
 
+    function discardPermission() {
+      permission.abort()
+      onAccessLost()
+    }
+
     async function refresh(clearView: boolean) {
       if (clearView || document.hidden) invalidate()
       else stop()
@@ -53,7 +58,7 @@ export function useEventOpeningStatus(eventId: string) {
       const result = await getEventOpeningStatus(eventId, active.signal)
       if (active.signal.aborted) return
       if (result.kind !== 'ready') {
-        permission.abort()
+        discardPermission()
         show(result)
         return
       }
@@ -69,7 +74,7 @@ export function useEventOpeningStatus(eventId: string) {
         return
       }
 
-      permission.abort()
+      discardPermission()
       const { opensOn, opensAt, serverTime } = data
       const receivedAt = performance.now()
       const duration = opensAt - serverTime
@@ -95,7 +100,7 @@ export function useEventOpeningStatus(eventId: string) {
 
     function expire() {
       stop()
-      permission.abort()
+      discardPermission()
       revision.current += 1
       show({ kind: 'expired' })
     }
@@ -122,6 +127,7 @@ export function useEventOpeningStatus(eventId: string) {
     window.addEventListener('pageshow', restore)
     window.addEventListener('pagehide', hide)
     document.addEventListener('visibilitychange', changeVisibility)
+    onAccessLost()
     resume()
 
     return () => {
@@ -134,7 +140,7 @@ export function useEventOpeningStatus(eventId: string) {
       document.removeEventListener('visibilitychange', changeVisibility)
       channel?.close()
     }
-  }, [eventId])
+  }, [eventId, onAccessLost])
 
   const retry = useCallback(() => controls.current?.retry(), [])
   const expire = useCallback(() => controls.current?.expire(), [])
