@@ -1,5 +1,7 @@
 import type { GalleryFilter, GalleryPage } from './galleryService'
 
+export const preserveGalleryNavigation = Symbol('preserve gallery navigation')
+
 export type GalleryPosition = { focusId: string | null; scrollTop: number }
 export type GallerySelection = { itemId: string; cursors: (string | null)[]; returnPosition: GalleryPosition }
 export type GallerySequencePage = { itemIds: string[]; nextCursor: string | null }
