@@ -1,6 +1,15 @@
+import { useCallback, useState } from 'react'
+import { EventGallery } from '../gallery/EventGallery'
+import type { GalleryAccessIssue, GalleryFilter } from '../gallery/galleryService'
 import { showCivil } from '../../utils/showCivil'
 import { useEventOpeningStatus } from './useEventOpeningStatus'
 import './events.css'
+
+type GalleryRecovery = {
+  verification: number
+  issue: Exclude<GalleryAccessIssue, 'expired'>
+  filter: GalleryFilter
+}
 
 function plural(count: number, unit: string) {
   return count + ' ' + unit + (count === 1 ? '' : 's')
@@ -16,7 +25,18 @@ function countdown(milliseconds: number) {
 }
 
 export function EventMemoriesPage({ eventId }: { eventId: string }) {
-  const { view, retry } = useEventOpeningStatus(eventId)
+  const { view, verification, retry, expire } = useEventOpeningStatus(eventId)
+  const [recovery, setRecovery] = useState<GalleryRecovery | null>(null)
+  const currentRecovery = recovery?.verification === verification ? recovery : null
+
+  const handleAccessIssue = useCallback((issue: GalleryAccessIssue, filter: GalleryFilter) => {
+    if (issue === 'expired') {
+      expire()
+      return
+    }
+    const newVerification = retry()
+    if (newVerification !== undefined) setRecovery({ verification: newVerification, issue, filter })
+  }, [expire, retry])
 
   return (
     <main id="conteudo" className="main event-page" tabIndex={-1}>
@@ -24,25 +44,36 @@ export function EventMemoriesPage({ eventId }: { eventId: string }) {
         ? <a href="/meus-eventos">Voltar a Meus eventos</a>
         : <a href={'/meus-eventos/' + eventId}>Voltar ao evento</a>}
       <h1>Lembranças</h1>
-      <section aria-label="Abertura das lembranças" aria-busy={view.kind === 'loading'}>
-        {view.kind === 'loading' && <p role="status">Verificando a abertura…</p>}
-        {view.kind === 'open' && <p role="status">As lembranças estão abertas.</p>}
-        {view.kind === 'closed' && (
-          <>
-            <h2>Lembranças guardadas</h2>
-            <p>Abertura em <time dateTime={view.opensOn}>{showCivil(view.opensOn)}</time> à meia-noite de Brasília.</p>
-            <p role="timer" aria-label="Tempo até a abertura">{countdown(view.remaining)}</p>
-          </>
-        )}
-        {view.kind === 'expired' && <p role="alert">Sua sessão terminou. Entre novamente.</p>}
-        {view.kind === 'not-found' && <p role="alert">Evento indisponível para esta conta.</p>}
-        {view.kind === 'failed' && (
-          <>
-            <p role="alert">Não foi possível consultar a abertura.</p>
+      {view.kind === 'open' ? (
+        currentRecovery && currentRecovery.issue !== 'invalid-cursor' ? (
+          <section aria-label="Acesso às lembranças">
+            <p role="alert">{currentRecovery.issue === 'not-found' ? 'Lembrança indisponível.' : 'Não foi possível consultar as lembranças.'}</p>
             <button type="button" onClick={retry}>Tentar novamente</button>
-          </>
-        )}
-      </section>
+          </section>
+        ) : (
+          <EventGallery key={verification} eventId={eventId} initialFilter={currentRecovery?.filter ?? 'all'}
+            permission={view.permission} onAccessIssue={handleAccessIssue} />
+        )
+      ) : (
+        <section aria-label="Abertura das lembranças" aria-busy={view.kind === 'loading'}>
+          {view.kind === 'loading' && <p role="status">Verificando a abertura…</p>}
+          {view.kind === 'closed' && (
+            <>
+              <h2>Lembranças guardadas</h2>
+              <p>Abertura em <time dateTime={view.opensOn}>{showCivil(view.opensOn)}</time> à meia-noite de Brasília.</p>
+              <p role="timer" aria-label="Tempo até a abertura">{countdown(view.remaining)}</p>
+            </>
+          )}
+          {view.kind === 'expired' && <p role="alert">Sua sessão terminou. Entre novamente.</p>}
+          {view.kind === 'not-found' && <p role="alert">Evento indisponível para esta conta.</p>}
+          {view.kind === 'failed' && (
+            <>
+              <p role="alert">Não foi possível consultar a abertura.</p>
+              <button type="button" onClick={retry}>Tentar novamente</button>
+            </>
+          )}
+        </section>
+      )}
     </main>
   )
 }
