@@ -53,3 +53,18 @@
 .gallery-item-state { color: #7a5219; }
 .gallery-viewer-item { max-width: 42rem; margin-block: 1rem; }
 .gallery-viewer-item .gallery-viewer-text { margin-block-start: 0.5rem; }
+
+.gallery-thumbnail, .gallery-photo {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.gallery-thumbnail {
+  max-height: 14rem;
+  object-fit: contain;
+  align-self: center;
+}
+
+.gallery-photo-content { width: 100%; }
+.gallery-photo-content button { margin-block-start: 0.5rem; }

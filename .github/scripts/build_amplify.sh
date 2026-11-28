@@ -16,12 +16,14 @@ if [[ -n "$VITE_SUBMISSION_UPLOAD_ORIGIN" && ! "$VITE_SUBMISSION_UPLOAD_ORIGIN" 
     exit 1
 fi
 export VITE_SUBMISSION_UPLOAD_ORIGIN
+export VITE_GALLERY_MEDIA_ORIGIN="${VITE_GALLERY_MEDIA_ORIGIN:-}"
+export VITE_ENABLE_LOCAL_DIAGNOSTICS=false
 export VITE_PUBLIC_SITE_ORIGIN="$UI_ORIGIN"
 npm ci
 npm run build
 python3 .github/scripts/package_amplify.py dist "$VITE_API_BASE_URL" "$GITHUB_SHA" "$RELEASE_VERSION" \
-    --submission-upload-origin "$VITE_SUBMISSION_UPLOAD_ORIGIN"
+    --submission-upload-origin "$VITE_SUBMISSION_UPLOAD_ORIGIN" --gallery-media-origin "$VITE_GALLERY_MEDIA_ORIGIN"
 (cd dist && zip -q -r ../site.zip .)
 digest=$(shasum -a 256 site.zip | cut -d ' ' -f 1)
-printf 'sha256=%s\napi_origin=%s\nui_origin=%s\nsubmission_upload_origin=%s\n' \
-    "$digest" "$VITE_API_BASE_URL" "$VITE_PUBLIC_SITE_ORIGIN" "$VITE_SUBMISSION_UPLOAD_ORIGIN" >> "$GITHUB_OUTPUT"
+printf 'sha256=%s\napi_origin=%s\nui_origin=%s\nsubmission_upload_origin=%s\ngallery_media_origin=%s\n' \
+    "$digest" "$VITE_API_BASE_URL" "$VITE_PUBLIC_SITE_ORIGIN" "$VITE_SUBMISSION_UPLOAD_ORIGIN" "$VITE_GALLERY_MEDIA_ORIGIN" >> "$GITHUB_OUTPUT"

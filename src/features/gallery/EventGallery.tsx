@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { GalleryImage } from './GalleryImage'
 import { GalleryItemMetadata, galleryMediaName } from './GalleryItemMetadata'
 import { GalleryViewer } from './GalleryViewer'
 import { firstGalleryPage, restoreGalleryPosition, type GalleryNavigation, type GallerySelection } from './galleryNavigation'
-import { getGalleryPage, type GalleryAccessIssue, type GalleryFilter, type GalleryPage } from './galleryService'
+import { getGalleryPage, type GalleryAccessIssue, type GalleryFilter, type GalleryImageSource, type GalleryPage } from './galleryService'
 import './gallery.css'
 
 const filters: ReadonlyArray<{ value: GalleryFilter; label: string }> = [
@@ -104,6 +105,15 @@ export function EventGallery({ eventId, initialNavigation, permission, onSuspend
     void loadPage(page.filter, cursors)
   }
 
+  function removeThumbnail(itemId: string, source: GalleryImageSource) {
+    setPage(current => {
+      if (current.kind !== 'ready') return current
+      const items = current.data.items.map(item =>
+        item.id === itemId && item.thumbnail === source ? { ...item, thumbnail: null } : item)
+      return { ...current, data: { ...current.data, items } }
+    })
+  }
+
   if (itemId !== null && page.kind === 'ready') {
     return <GalleryViewer eventId={eventId} itemId={itemId} permission={permission} surface={surface}
       positionToRestore={positionToRestore} onBack={back} onAccessIssue={reportDetailIssue} />
@@ -111,6 +121,8 @@ export function EventGallery({ eventId, initialNavigation, permission, onSuspend
 
   const nextCursor = page.kind === 'ready' ? page.data.nextCursor : null
   const hasPrevious = page.cursors.length > 1
+  const missingThumbnails = page.kind === 'ready' && page.data.items.some(item =>
+    item.mediaType === 'photo' && item.state === 'available' && item.thumbnail === null)
   return (
     <section ref={surface} aria-label="Galeria de lembranças" className="event-gallery">
       <h2 id="gallery-title" ref={heading} tabIndex={-1}>Galeria de lembranças</h2>
@@ -139,6 +151,10 @@ export function EventGallery({ eventId, initialNavigation, permission, onSuspend
                 <li className="gallery-item" key={item.id}>
                   <h3>{item.senderName}</h3>
                   <GalleryItemMetadata item={item} />
+                  {item.mediaType === 'photo' && item.state === 'available' && (item.thumbnail
+                    ? <GalleryImage source={item.thumbnail} permission={permission} thumbnail alt={'Miniatura da foto de ' + item.senderName}
+                        onUnavailable={source => removeThumbnail(item.id, source)} />
+                    : <p className="gallery-item-state">Miniatura indisponível.</p>)}
                   <button id={'gallery-item-' + item.id} type="button" className="gallery-secondary"
                     aria-label={'Abrir ' + galleryMediaName(item.mediaType) + ' de ' + item.senderName}
                     onClick={() => showItem(item.id)}>Abrir</button>
@@ -147,6 +163,11 @@ export function EventGallery({ eventId, initialNavigation, permission, onSuspend
             </ul>
           ))}
       </div>
+      {missingThumbnails && (
+        <button type="button" className="gallery-secondary" onClick={() => navigatePage(page.cursors)}>
+          Atualizar miniaturas
+        </button>
+      )}
       {page.kind !== 'loading' && (hasPrevious || nextCursor !== null) && (
         <nav aria-label="Paginação das lembranças" className="gallery-controls">
           {hasPrevious && <button id="gallery-previous" type="button" className="gallery-secondary"

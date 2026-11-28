@@ -7,6 +7,7 @@ COPY src/ ./src/
 ARG VITE_API_BASE_URL=
 ARG VITE_ENABLE_LOCAL_DIAGNOSTICS=false
 ARG VITE_SUBMISSION_UPLOAD_ORIGIN=
+ARG VITE_GALLERY_MEDIA_ORIGIN=
 COPY nginx/ ./nginx/
 RUN node nginx/configure.mjs && npm run build
 
