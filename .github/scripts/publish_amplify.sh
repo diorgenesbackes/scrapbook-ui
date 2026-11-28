@@ -16,6 +16,7 @@ ensure_current_revision
 record archiveSha256 "$SITE_SHA256"
 record apiOrigin "$VITE_API_BASE_URL"
 record uiOrigin "$UI_ORIGIN"
+record galleryMediaOrigin "${VITE_GALLERY_MEDIA_ORIGIN:-}"
 
 deployment=$(aws amplify create-deployment --app-id "$AMPLIFY_APP_ID" --branch-name "$AMPLIFY_BRANCH" --output json)
 job=$(jq -er '.jobId | select(test("^[0-9]+$"))' <<< "$deployment")

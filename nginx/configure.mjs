@@ -1,13 +1,23 @@
 import { readFileSync, writeFileSync } from 'node:fs'
+import { readGalleryMediaOrigin } from '../src/config/galleryMediaOrigin.ts'
 import { readSubmissionUploadOrigin } from '../src/config/submissionUploadOrigin.ts'
 
-const configured = process.env.VITE_SUBMISSION_UPLOAD_ORIGIN
+const configuredUpload = process.env.VITE_SUBMISSION_UPLOAD_ORIGIN
+const configuredGallery = process.env.VITE_GALLERY_MEDIA_ORIGIN
 const diagnosticsEnabled = process.env.VITE_ENABLE_LOCAL_DIAGNOSTICS === 'true'
-const origin = readSubmissionUploadOrigin(configured, diagnosticsEnabled)
-if (configured && !origin) throw new Error('Configure uma única origem válida para o armazenamento de envio.')
+const uploadOrigin = readSubmissionUploadOrigin(configuredUpload, diagnosticsEnabled)
+const galleryOrigin = readGalleryMediaOrigin(configuredGallery, diagnosticsEnabled)
+if (configuredUpload && !uploadOrigin) throw new Error('Configure uma única origem válida para o armazenamento de envio.')
+if (configuredGallery && !galleryOrigin) throw new Error('Configure uma única origem válida para a mídia privada da galeria.')
 
 const template = readFileSync(new URL('default.conf', import.meta.url), 'utf8')
-const rule = "connect-src 'self';"
-if (!template.includes(rule)) throw new Error('A diretiva connect-src padrão não está disponível.')
-const configuredRule = origin ? `connect-src 'self' ${origin};` : rule
-writeFileSync(new URL('compiled.conf', import.meta.url), template.replace(rule, configuredRule))
+const connectRule = "connect-src 'self';"
+const imageRule = "img-src 'self' data: blob:;"
+if (!template.includes(connectRule) || !template.includes(imageRule)) {
+  throw new Error('As diretivas connect-src e img-src padrão não estão disponíveis.')
+}
+
+const configured = template
+  .replace(connectRule, uploadOrigin ? `connect-src 'self' ${uploadOrigin};` : connectRule)
+  .replace(imageRule, galleryOrigin ? `img-src 'self' data: blob: ${galleryOrigin};` : imageRule)
+writeFileSync(new URL('compiled.conf', import.meta.url), configured)

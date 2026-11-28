@@ -1,11 +1,17 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { GalleryImage, type GalleryImageIssue } from './GalleryImage'
 import { GalleryItemMetadata } from './GalleryItemMetadata'
 import { restoreGalleryPosition, type GalleryPosition } from './galleryNavigation'
-import { getGalleryItem, type GalleryAccessIssue, type GalleryDetail } from './galleryService'
+import { getGalleryItem, grantGalleryImage, type GalleryAccessIssue, type GalleryDetail, type GalleryImageSource } from './galleryService'
+
+type PhotoView =
+  | { kind: 'idle' | 'loading' | 'expired' | 'not-ready' }
+  | { kind: 'ready'; source: GalleryImageSource }
+  | { kind: 'failed'; correlationId: string | null }
 
 type DetailView =
   | { kind: 'loading' }
-  | { kind: 'ready'; data: GalleryDetail }
+  | { kind: 'ready'; data: GalleryDetail; photo: PhotoView }
   | { kind: 'failed'; correlationId: string | null }
 
 export function GalleryViewer({ eventId, itemId, permission, surface, positionToRestore, onBack, onAccessIssue }: {
@@ -28,10 +34,37 @@ export function GalleryViewer({ eventId, itemId, permission, surface, positionTo
     request.current = active
     const signal = AbortSignal.any([permission, active.signal])
     setView({ kind: 'loading' })
-    const result = await getGalleryItem(eventId, itemId, signal)
+    async function consultDetail() {
+      const result = await getGalleryItem(eventId, itemId, signal)
+      if (signal.aborted || result.kind === 'cancelled') return
+      if (result.kind === 'ready') return result.data
+      if (result.kind === 'access') onAccessIssue(result.issue)
+      else setView(result)
+    }
+
+    const detail = await consultDetail()
+    if (!detail || signal.aborted) return
+    if (detail.mediaType !== 'photo' || detail.state !== 'available') {
+      setView({ kind: 'ready', data: detail, photo: { kind: 'idle' } })
+      return
+    }
+
+    setView({ kind: 'ready', data: detail, photo: { kind: 'loading' } })
+    const result = await grantGalleryImage(eventId, itemId, signal)
     if (signal.aborted || result.kind === 'cancelled') return
-    if (result.kind === 'access') onAccessIssue(result.issue)
-    else setView(result)
+    if (result.kind === 'access') {
+      onAccessIssue(result.issue)
+    } else if (result.kind === 'not-ready') {
+      setView({ kind: 'loading' })
+      const updated = await consultDetail()
+      if (updated && !signal.aborted) {
+        const photo: PhotoView = updated.state === 'available' ? { kind: 'not-ready' } : { kind: 'idle' }
+        setView({ kind: 'ready', data: updated, photo })
+      }
+    } else {
+      const photo: PhotoView = result.kind === 'ready' ? { kind: 'ready', source: result.data } : result
+      setView({ kind: 'ready', data: detail, photo })
+    }
   }, [eventId, itemId, onAccessIssue, permission])
 
   useEffect(() => {
@@ -49,6 +82,19 @@ export function GalleryViewer({ eventId, itemId, permission, surface, positionTo
     positionToRestore.current = null
   }, [positionToRestore, view.kind])
 
+  function retry() {
+    heading.current?.focus()
+    void loadItem()
+  }
+
+  function removeImage(source: GalleryImageSource, issue: GalleryImageIssue) {
+    setView(current => {
+      if (current.kind !== 'ready' || current.photo.kind !== 'ready' || current.photo.source !== source) return current
+      const photo: PhotoView = issue === 'expired' ? { kind: 'expired' } : { kind: 'failed', correlationId: null }
+      return { ...current, photo }
+    })
+  }
+
   function back() {
     request.current?.abort()
     onBack()
@@ -64,7 +110,7 @@ export function GalleryViewer({ eventId, itemId, permission, surface, positionTo
           <>
             <p role="alert">Não foi possível carregar a lembrança.</p>
             {view.correlationId && <p>Código para suporte: {view.correlationId}</p>}
-            <button type="button" onClick={() => void loadItem()}>Tentar novamente</button>
+            <button type="button" onClick={retry}>Tentar novamente</button>
           </>
         )}
         {view.kind === 'ready' && (
@@ -72,6 +118,26 @@ export function GalleryViewer({ eventId, itemId, permission, surface, positionTo
             <h3>{view.data.senderName}</h3>
             <GalleryItemMetadata item={view.data} />
             {view.data.text !== null && <p className="gallery-viewer-text">{view.data.text}</p>}
+            {view.data.mediaType === 'photo' && (
+              <div className="gallery-photo-content" aria-busy={view.photo.kind === 'loading'}>
+                {view.photo.kind === 'loading' && <p role="status">Carregando foto…</p>}
+                {view.photo.kind === 'ready' && (
+                  <GalleryImage source={view.photo.source} permission={permission} alt={'Foto de ' + view.data.senderName}
+                    onUnavailable={removeImage} />
+                )}
+                {view.photo.kind === 'expired' && <p role="alert">A autorização para ver a foto expirou.</p>}
+                {view.photo.kind === 'failed' && (
+                  <>
+                    <p role="alert">Não foi possível carregar a foto.</p>
+                    {view.photo.correlationId && <p>Código para suporte: {view.photo.correlationId}</p>}
+                  </>
+                )}
+                {view.photo.kind === 'not-ready' && <p role="status">Mídia temporariamente indisponível.</p>}
+                {view.photo.kind !== 'loading' && view.photo.kind !== 'ready' && (
+                  <button type="button" className="gallery-secondary" onClick={retry}>Tentar novamente</button>
+                )}
+              </div>
+            )}
           </article>
         )}
       </div>
