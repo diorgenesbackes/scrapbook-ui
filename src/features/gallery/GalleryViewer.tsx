@@ -14,10 +14,11 @@ type DetailView =
   | { kind: 'ready'; data: GalleryDetail; photo: PhotoView }
   | { kind: 'failed'; correlationId: string | null }
 
-export function GalleryViewer({ eventId, itemId, permission, surface, positionToRestore, onBack, onAccessIssue }: {
+export function GalleryViewer({ eventId, itemId, permission, serverNow, surface, positionToRestore, onBack, onAccessIssue }: {
   eventId: string
   itemId: string
   permission: AbortSignal
+  serverNow: () => number
   surface: RefObject<HTMLElement | null>
   positionToRestore: RefObject<GalleryPosition | null>
   onBack: () => void
@@ -122,7 +123,7 @@ export function GalleryViewer({ eventId, itemId, permission, surface, positionTo
               <div className="gallery-photo-content" aria-busy={view.photo.kind === 'loading'}>
                 {view.photo.kind === 'loading' && <p role="status">Carregando foto…</p>}
                 {view.photo.kind === 'ready' && (
-                  <GalleryImage source={view.photo.source} permission={permission} alt={'Foto de ' + view.data.senderName}
+                  <GalleryImage source={view.photo.source} permission={permission} serverNow={serverNow} alt={'Foto de ' + view.data.senderName}
                     onUnavailable={removeImage} />
                 )}
                 {view.photo.kind === 'expired' && <p role="alert">A autorização para ver a foto expirou.</p>}
